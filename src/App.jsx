@@ -1133,7 +1133,6 @@ useEffect(()=>{
           </div>
         </div>
         <div style={{display:'flex',alignItems:'center',gap:8}}>
-        {perfil?.es_admin && <PanelAdmin perfil={perfil}/>}
 {perfil && <><CampanaNotif perfil={perfil} onAbrirPedido={(pedidoId)=>{
             for (const k of cfg.colKeys) {
               const found = data[k]?.find(c=>c.id===pedidoId);
