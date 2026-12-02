@@ -1,0 +1,631 @@
+import { useState, useEffect, useMemo, useRef } from 'react';
+
+// ── Constantes ───────────────────────────────────────────
+const VERDE = '#3a9e3f';
+const UNIDADES = ['Kg-Lt/1000', 'Kg-Lt/Ha'];
+const RESULTADOS = [
+  { id: 'pendiente',     label: 'Pendiente de valorar', bg: '#f0f0ec', color: '#888' },
+  { id: 'satisfactorio', label: 'Satisfactorio',        bg: '#e8f5e9', color: '#2e7d32' },
+  { id: 'reaccion',      label: 'Reacción extraña',     bg: '#fdecea', color: '#c0392b' },
+];
+const FILAS_INICIALES = 5;
+
+const CONF_NUEVO = {
+  cliente:  { titulo: 'Nuevo cliente',               tabla: 'clientes',  campos: [
+    { key: 'codigo', label: 'Nº de cliente', placeholder: 'Opcional' },
+    { key: 'nombre', label: 'Nombre', requerido: true },
+  ]},
+  tecnico:  { titulo: 'Nuevo técnico',               tabla: 'tecnicos',  campos: [{ key: 'nombre', label: 'Nombre', requerido: true }] },
+  cultivo:  { titulo: 'Nuevo cultivo',               tabla: 'cultivos',  campos: [{ key: 'nombre', label: 'Cultivo', requerido: true }] },
+  plaga:    { titulo: 'Nueva plaga / enfermedad',    tabla: 'plagas',    campos: [{ key: 'nombre', label: 'Plaga o enfermedad', requerido: true }] },
+  objetivo: { titulo: 'Nuevo objetivo del tratamiento', tabla: 'objetivos', campos: [{ key: 'nombre', label: 'Objetivo', requerido: true }] },
+};
+
+const SELECT_TRATAMIENTO = `
+  id, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
+  cliente:clientes(codigo, nombre),
+  tecnico:tecnicos(nombre),
+  cultivo:cultivos(nombre),
+  plaga:plagas(nombre),
+  objetivo:objetivos(nombre),
+  productos:tratamiento_productos(producto, dosis, unidad, orden)
+`;
+
+const inp = {
+  width: '100%', border: '0.5px solid #ddd', borderRadius: 9, padding: '10px 12px',
+  fontSize: 16, color: '#1a1a1a', background: '#fff', outline: 'none',
+  fontFamily: 'DM Sans, sans-serif', boxSizing: 'border-box',
+};
+
+// ── Utilidades ───────────────────────────────────────────
+function hoy() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function fmtFecha(iso) {
+  if (!iso) return '';
+  const [y, m, d] = iso.slice(0, 10).split('-');
+  return `${d}/${m}/${y}`;
+}
+function norm(s) {
+  return (s || '').toString().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+}
+function numero(s) {
+  const n = parseFloat(String(s).replace(',', '.'));
+  return Number.isFinite(n) ? n : NaN;
+}
+function fmtDosis(n) {
+  return String(Number(n)).replace('.', ',');
+}
+function ordenarPorNombre(arr) {
+  return [...arr].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+}
+async function cargarTodos(sb, tabla, orden) {
+  const out = [];
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await sb.from(tabla).select('*').order(orden).range(from, from + PAGE - 1);
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < PAGE) break;
+  }
+  return out.filter(x => x.activo !== false);
+}
+function filasVacias() {
+  return Array.from({ length: FILAS_INICIALES }, () => ({ producto: '', dosis: '', unidad: UNIDADES[0] }));
+}
+
+// ── Componentes pequeños ─────────────────────────────────
+function Campo({ label, requerido, hint, children }) {
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 10, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: '.06em', marginBottom: 6 }}>
+        {label}{requerido && <span style={{ color: '#e05c3a' }}> *</span>}
+      </div>
+      {children}
+      {hint && <div style={{ fontSize: 11, color: '#aaa', marginTop: 4 }}>{hint}</div>}
+    </div>
+  );
+}
+
+// Desplegable con buscador. Si recibe onNuevo, añade la opción "+ Nuevo" al final.
+function CatalogSelect({ items, value, onChange, onNuevo, placeholder, getLabel, getSub, buscar }) {
+  const [q, setQ] = useState('');
+  const [abierto, setAbierto] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    function fuera(e) { if (ref.current && !ref.current.contains(e.target)) setAbierto(false); }
+    document.addEventListener('mousedown', fuera);
+    document.addEventListener('touchstart', fuera);
+    return () => {
+      document.removeEventListener('mousedown', fuera);
+      document.removeEventListener('touchstart', fuera);
+    };
+  }, []);
+
+  const filtrados = useMemo(() => {
+    const terminos = norm(q).split(' ').filter(Boolean);
+    if (!terminos.length) return items.slice(0, 60);
+    return items.filter(it => {
+      const h = norm(buscar ? buscar(it) : getLabel(it));
+      return terminos.every(t => h.includes(t));
+    }).slice(0, 60);
+  }, [items, q]);
+
+  if (value) {
+    return (
+      <div style={{ ...inp, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getLabel(value)}</div>
+          {getSub && getSub(value) && <div style={{ fontSize: 11, color: '#aaa' }}>{getSub(value)}</div>}
+        </div>
+        <button type="button" onClick={() => { onChange(null); setQ(''); }}
+          style={{ background: '#f0f0ec', border: 'none', borderRadius: 6, width: 26, height: 26, cursor: 'pointer', color: '#888', fontSize: 13, flexShrink: 0 }}>✕</button>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={ref} style={{ position: 'relative' }}>
+      <input value={q} autoComplete="off" placeholder={placeholder}
+        onChange={e => { setQ(e.target.value); setAbierto(true); }}
+        onFocus={() => setAbierto(true)} style={inp} />
+      {abierto && (
+        <div style={{ position: 'absolute', left: 0, right: 0, top: '100%', marginTop: 4, background: '#fff', border: '0.5px solid #ddd', borderRadius: 10, boxShadow: '0 8px 24px rgba(0,0,0,0.14)', zIndex: 50, maxHeight: 260, overflowY: 'auto' }}>
+          {filtrados.map(it => (
+            <div key={it.id} onClick={() => { onChange(it); setAbierto(false); setQ(''); }}
+              style={{ padding: '9px 12px', cursor: 'pointer', borderBottom: '0.5px solid #f3f3f0' }}
+              onMouseEnter={e => { e.currentTarget.style.background = '#f5faf5'; }}
+              onMouseLeave={e => { e.currentTarget.style.background = '#fff'; }}>
+              <div style={{ fontSize: 14, color: '#1a1a1a' }}>{getLabel(it)}</div>
+              {getSub && getSub(it) && <div style={{ fontSize: 11, color: '#aaa' }}>{getSub(it)}</div>}
+            </div>
+          ))}
+          {filtrados.length === 0 && <div style={{ padding: '10px 12px', fontSize: 13, color: '#bbb' }}>Sin coincidencias</div>}
+          {onNuevo && (
+            <div onClick={() => { setAbierto(false); onNuevo(q.trim()); }}
+              style={{ padding: '11px 12px', cursor: 'pointer', fontSize: 13, fontWeight: 600, color: VERDE, background: '#f5faf5', position: 'sticky', bottom: 0, borderTop: '0.5px solid #e4e4e0' }}>
+              + Nuevo{q.trim() ? ` «${q.trim()}»` : ''}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NuevoModal({ titulo, campos, inicial, onGuardar, onCerrar }) {
+  const [vals, setVals] = useState(inicial || {});
+  const [error, setError] = useState('');
+  const [guardando, setGuardando] = useState(false);
+
+  async function guardar() {
+    for (const c of campos) {
+      if (c.requerido && !(vals[c.key] || '').trim()) { setError(`${c.label} es obligatorio.`); return; }
+    }
+    setGuardando(true); setError('');
+    try { await onGuardar(vals); }
+    catch (e) { setError(e.message || 'No se pudo guardar.'); setGuardando(false); }
+  }
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, zIndex: 300 }}
+      onClick={e => { if (e.target === e.currentTarget) onCerrar(); }}>
+      <div style={{ background: '#fff', borderRadius: 14, width: '100%', maxWidth: 380, overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,0.28)' }}>
+        <div style={{ background: VERDE, padding: '14px 18px', color: '#fff', fontSize: 15, fontWeight: 600 }}>{titulo}</div>
+        <div style={{ padding: '18px 18px 8px' }}>
+          {campos.map((c, i) => (
+            <Campo key={c.key} label={c.label} requerido={c.requerido}>
+              <input autoFocus={i === campos.length - 1 || i === 0} autoComplete="off" value={vals[c.key] || ''} placeholder={c.placeholder || ''}
+                onChange={e => setVals(v => ({ ...v, [c.key]: e.target.value }))}
+                onKeyDown={e => { if (e.key === 'Enter') guardar(); }} style={inp} />
+            </Campo>
+          ))}
+          {error && <div style={{ fontSize: 12, color: '#c0392b', marginBottom: 10 }}>{error}</div>}
+        </div>
+        <div style={{ display: 'flex', gap: 8, padding: '0 18px 18px' }}>
+          <button type="button" onClick={onCerrar} style={{ flex: 1, background: '#f0f0ec', border: '0.5px solid #ddd', borderRadius: 9, padding: '10px', fontSize: 14, fontWeight: 600, color: '#888', cursor: 'pointer' }}>Cancelar</button>
+          <button type="button" onClick={guardar} disabled={guardando} style={{ flex: 1, background: VERDE, border: 'none', borderRadius: 9, padding: '10px', fontSize: 14, fontWeight: 600, color: '#fff', cursor: 'pointer', opacity: guardando ? 0.6 : 1 }}>{guardando ? 'Guardando…' : 'Guardar'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Formulario: Subir tratamiento ────────────────────────
+function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado }) {
+  const [cliente, setCliente] = useState(null);
+  const [fecha, setFecha] = useState(hoy());
+  const [tecnico, setTecnico] = useState(null);
+  const [cultivo, setCultivo] = useState(null);
+  const [plaga, setPlaga] = useState(null);
+  const [objetivo, setObjetivo] = useState(null);
+  const [productos, setProductos] = useState(filasVacias());
+  const [conclusiones, setConclusiones] = useState('');
+  const [resultado, setResultado] = useState('pendiente');
+  const [error, setError] = useState('');
+  const [guardando, setGuardando] = useState(false);
+
+  function setProd(i, campo, valor) {
+    setProductos(ps => ps.map((p, j) => (j === i ? { ...p, [campo]: valor } : p)));
+  }
+
+  function validar() {
+    if (!cliente) return 'Selecciona un cliente.';
+    if (!fecha) return 'Indica la fecha de aplicación.';
+    if (!tecnico) return 'Selecciona el técnico.';
+    if (!cultivo) return 'Selecciona el cultivo.';
+    if (!plaga && !objetivo) return 'Indica la plaga/enfermedad o el objetivo del tratamiento (al menos uno).';
+    const rellenas = productos.filter(p => p.producto.trim() || String(p.dosis).trim());
+    if (rellenas.length === 0) return 'Añade al menos un producto con su dosis.';
+    for (const p of rellenas) {
+      if (!p.producto.trim()) return 'Hay una dosis sin producto.';
+      if (!Number.isFinite(numero(p.dosis))) return `Revisa la dosis de «${p.producto.trim()}».`;
+    }
+    return '';
+  }
+
+  function reiniciar() {
+    setCliente(null); setFecha(hoy()); setCultivo(null); setPlaga(null); setObjetivo(null);
+    setProductos(filasVacias()); setConclusiones(''); setResultado('pendiente'); setError('');
+  }
+
+  async function guardar() {
+    const err = validar();
+    if (err) { setError(err); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    setGuardando(true); setError('');
+
+    const filas = productos.filter(p => p.producto.trim() || String(p.dosis).trim());
+    const { data: t, error: e1 } = await sb.from('tratamientos').insert({
+      cliente_id: cliente.id,
+      tecnico_id: tecnico.id,
+      cultivo_id: cultivo.id,
+      plaga_id: plaga ? plaga.id : null,
+      objetivo_id: objetivo ? objetivo.id : null,
+      fecha_aplicacion: fecha,
+      conclusiones: conclusiones.trim() || null,
+      resultado,
+      origen: 'app',
+      creado_por: perfil.id,
+    }).select('id').single();
+
+    if (e1) { setError('No se pudo guardar: ' + e1.message); setGuardando(false); return; }
+
+    const { error: e2 } = await sb.from('tratamiento_productos').insert(
+      filas.map((p, i) => ({ tratamiento_id: t.id, orden: i, producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad }))
+    );
+    if (e2) {
+      await sb.from('tratamientos').delete().eq('id', t.id); // deshacer para no dejar un tratamiento sin productos
+      setError('No se pudieron guardar los productos: ' + e2.message);
+      setGuardando(false);
+      return;
+    }
+
+    setGuardando(false);
+    reiniciar();
+    onGuardado();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  return (
+    <div>
+      {error && (
+        <div style={{ background: '#fdecea', border: '0.5px solid #f5c0bc', color: '#c0392b', borderRadius: 10, padding: '10px 14px', fontSize: 13, marginBottom: 14 }}>{error}</div>
+      )}
+
+      <Campo label="Cliente" requerido hint="Escribe el nombre o el número de cliente">
+        <CatalogSelect items={cat.clientes} value={cliente} onChange={setCliente}
+          onNuevo={texto => abrirNuevo('cliente', texto, setCliente)}
+          placeholder="Buscar cliente…"
+          getLabel={c => c.nombre} getSub={c => (c.codigo ? `Nº ${c.codigo}` : '')}
+          buscar={c => `${c.codigo || ''} ${c.nombre}`} />
+      </Campo>
+
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+        <div style={{ flex: '1 1 180px' }}>
+          <Campo label="Fecha de aplicación" requerido>
+            <input type="date" value={fecha} onChange={e => setFecha(e.target.value)} style={inp} />
+          </Campo>
+        </div>
+        <div style={{ flex: '1 1 180px' }}>
+          <Campo label="Fecha de creación">
+            <div style={{ ...inp, background: '#f8f8f6', color: '#888' }}>{fmtFecha(hoy())} (automática)</div>
+          </Campo>
+        </div>
+      </div>
+
+      <Campo label="Técnico" requerido>
+        <CatalogSelect items={cat.tecnicos} value={tecnico} onChange={setTecnico}
+          onNuevo={texto => abrirNuevo('tecnico', texto, setTecnico)}
+          placeholder="Seleccionar técnico…" getLabel={t => t.nombre} />
+      </Campo>
+
+      <Campo label="Cultivo" requerido>
+        <CatalogSelect items={cat.cultivos} value={cultivo} onChange={setCultivo}
+          onNuevo={texto => abrirNuevo('cultivo', texto, setCultivo)}
+          placeholder="Seleccionar cultivo…" getLabel={c => c.nombre} />
+      </Campo>
+
+      <div style={{ background: '#fff', border: '0.5px solid #e4e4e0', borderRadius: 12, padding: '14px 14px 2px', marginBottom: 14 }}>
+        <div style={{ fontSize: 11, color: '#999', marginBottom: 10 }}>Rellena la plaga/enfermedad, el objetivo, o ambos (al menos uno).</div>
+        <Campo label="Plaga / Enfermedad">
+          <CatalogSelect items={cat.plagas} value={plaga} onChange={setPlaga}
+            onNuevo={texto => abrirNuevo('plaga', texto, setPlaga)}
+            placeholder="Seleccionar plaga o enfermedad…" getLabel={p => p.nombre} />
+        </Campo>
+        <Campo label="Objetivo del tratamiento">
+          <CatalogSelect items={cat.objetivos} value={objetivo} onChange={setObjetivo}
+            onNuevo={texto => abrirNuevo('objetivo', texto, setObjetivo)}
+            placeholder="Ej: estimular enraizamiento…" getLabel={o => o.nombre} />
+        </Campo>
+      </div>
+
+      <div style={{ fontSize: 15, fontWeight: 700, color: '#1a1a1a', margin: '22px 0 10px' }}>Tratamiento</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {productos.map((p, i) => (
+          <div key={i} style={{ background: '#fff', border: '0.5px solid #e4e4e0', borderRadius: 12, padding: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input value={p.producto} autoComplete="off" onChange={e => setProd(i, 'producto', e.target.value)}
+              placeholder={`Producto ${i + 1}`} style={{ ...inp, flex: '1 1 100%' }} />
+            <input value={p.dosis} inputMode="decimal" autoComplete="off" onChange={e => setProd(i, 'dosis', e.target.value)}
+              placeholder="Dosis" style={{ ...inp, flex: '1 1 90px', width: 'auto' }} />
+            <select value={p.unidad} onChange={e => setProd(i, 'unidad', e.target.value)} style={{ ...inp, flex: '1 1 130px', width: 'auto' }}>
+              {UNIDADES.map(u => <option key={u} value={u}>{u}</option>)}
+            </select>
+            {productos.length > 1 && (
+              <button type="button" onClick={() => setProductos(ps => ps.filter((_, j) => j !== i))}
+                style={{ background: '#fdecea', border: 'none', borderRadius: 8, width: 36, height: 40, cursor: 'pointer', color: '#c0392b', fontSize: 14 }}>✕</button>
+            )}
+          </div>
+        ))}
+      </div>
+      <button type="button" onClick={() => setProductos(ps => [...ps, { producto: '', dosis: '', unidad: UNIDADES[0] }])}
+        style={{ marginTop: 10, background: '#e8f5e9', border: '0.5px solid #b5d9b6', color: '#2e7d32', borderRadius: 9, padding: '9px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+        + Añadir otro producto
+      </button>
+
+      <div style={{ fontSize: 15, fontWeight: 700, color: '#1a1a1a', margin: '26px 0 10px' }}>Resumen de conclusiones</div>
+      <div style={{ fontSize: 11, color: '#999', marginBottom: 10 }}>Opcional. Se puede completar más adelante desde Consultar.</div>
+      <Campo label="Valoración">
+        <select value={resultado} onChange={e => setResultado(e.target.value)} style={inp}>
+          {RESULTADOS.map(r => <option key={r.id} value={r.id}>{r.label}</option>)}
+        </select>
+      </Campo>
+      <Campo label="Observaciones">
+        <textarea value={conclusiones} onChange={e => setConclusiones(e.target.value)} rows={4}
+          placeholder="Resultado del tratamiento, reacciones observadas…" style={{ ...inp, resize: 'vertical' }} />
+      </Campo>
+
+      <button type="button" onClick={guardar} disabled={guardando}
+        style={{ width: '100%', background: VERDE, color: '#fff', border: 'none', borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer', opacity: guardando ? 0.6 : 1, marginTop: 6, marginBottom: 40 }}>
+        {guardando ? 'Guardando…' : 'Guardar tratamiento'}
+      </button>
+    </div>
+  );
+}
+
+// ── Tarjeta de un tratamiento (en Consultar) ─────────────
+function TarjetaTratamiento({ sb, t, perfil, onActualizado, onEliminado, onToast }) {
+  const [editando, setEditando] = useState(false);
+  const [concl, setConcl] = useState(t.conclusiones || '');
+  const [res, setRes] = useState(t.resultado || 'pendiente');
+  const [guardando, setGuardando] = useState(false);
+
+  const r = RESULTADOS.find(x => x.id === t.resultado) || RESULTADOS[0];
+  const productos = [...(t.productos || [])].sort((a, b) => a.orden - b.orden);
+  const reciente = t.creado_en && (Date.now() - new Date(t.creado_en).getTime()) < 24 * 3600 * 1000;
+  const puedeEliminar = !!perfil?.es_admin || (t.creado_por === perfil?.id && reciente);
+
+  async function guardarConclusiones() {
+    setGuardando(true);
+    const nuevo = { conclusiones: concl.trim() || null, resultado: res };
+    const { error } = await sb.from('tratamientos').update(nuevo).eq('id', t.id);
+    setGuardando(false);
+    if (error) { onToast('No se pudo guardar: ' + error.message); return; }
+    onActualizado(t.id, nuevo);
+    setEditando(false);
+    onToast('✓ Conclusiones guardadas');
+  }
+
+  async function eliminar() {
+    if (!confirm('¿Eliminar este tratamiento? No se puede deshacer.')) return;
+    const { error } = await sb.from('tratamientos').delete().eq('id', t.id);
+    if (error) { onToast('No se pudo eliminar: ' + error.message); return; }
+    onEliminado(t.id);
+    onToast('Tratamiento eliminado');
+  }
+
+  return (
+    <div style={{ background: '#fff', borderRadius: 12, padding: '14px 16px', boxShadow: '0 1px 6px rgba(0,0,0,0.06)', border: '0.5px solid #ecece8' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'flex-start' }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 700, color: '#1a1a1a' }}>{t.cliente?.nombre}</div>
+          <div style={{ fontSize: 11, color: '#aaa' }}>{t.cliente?.codigo ? `Nº ${t.cliente.codigo} · ` : ''}{t.tecnico?.nombre}</div>
+        </div>
+        <div style={{ fontFamily: 'DM Mono, monospace', fontSize: 12, color: '#888', whiteSpace: 'nowrap' }}>{fmtFecha(t.fecha_aplicacion)}</div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
+        <span style={{ fontSize: 11, fontWeight: 600, background: '#e8f5e9', color: '#2e7d32', padding: '3px 9px', borderRadius: 20 }}>🌱 {t.cultivo?.nombre}</span>
+        {t.plaga && <span style={{ fontSize: 11, fontWeight: 600, background: '#fdecea', color: '#c0392b', padding: '3px 9px', borderRadius: 20 }}>🐛 {t.plaga.nombre}</span>}
+        {t.objetivo && <span style={{ fontSize: 11, fontWeight: 600, background: '#eef3fb', color: '#2c5aa0', padding: '3px 9px', borderRadius: 20 }}>🎯 {t.objetivo.nombre}</span>}
+        <span style={{ fontSize: 11, fontWeight: 600, background: r.bg, color: r.color, padding: '3px 9px', borderRadius: 20 }}>{r.label}</span>
+      </div>
+
+      <div style={{ borderTop: '0.5px solid #f0f0ec', paddingTop: 8 }}>
+        {productos.map((p, i) => (
+          <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 13, padding: '3px 0' }}>
+            <span style={{ color: '#1a1a1a' }}>{p.producto}</span>
+            <span style={{ color: '#666', whiteSpace: 'nowrap' }}>{fmtDosis(p.dosis)} {p.unidad}</span>
+          </div>
+        ))}
+      </div>
+
+      {editando ? (
+        <div style={{ marginTop: 10 }}>
+          <select value={res} onChange={e => setRes(e.target.value)} style={{ ...inp, marginBottom: 8 }}>
+            {RESULTADOS.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+          </select>
+          <textarea value={concl} onChange={e => setConcl(e.target.value)} rows={3} placeholder="Conclusiones…" style={{ ...inp, resize: 'vertical', marginBottom: 8 }} />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" onClick={() => setEditando(false)} style={{ flex: 1, background: '#f0f0ec', border: '0.5px solid #ddd', borderRadius: 9, padding: 9, fontSize: 13, fontWeight: 600, color: '#888', cursor: 'pointer' }}>Cancelar</button>
+            <button type="button" onClick={guardarConclusiones} disabled={guardando} style={{ flex: 1, background: VERDE, border: 'none', borderRadius: 9, padding: 9, fontSize: 13, fontWeight: 600, color: '#fff', cursor: 'pointer', opacity: guardando ? 0.6 : 1 }}>{guardando ? 'Guardando…' : 'Guardar'}</button>
+          </div>
+        </div>
+      ) : (
+        <div style={{ marginTop: 10 }}>
+          {t.conclusiones && <div style={{ fontSize: 13, color: '#444', background: '#f8f8f6', borderRadius: 8, padding: '8px 10px', marginBottom: 8, whiteSpace: 'pre-wrap' }}>{t.conclusiones}</div>}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" onClick={() => setEditando(true)} style={{ background: '#f0f0ec', border: '0.5px solid #ddd', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#555', cursor: 'pointer' }}>
+              {t.conclusiones ? 'Editar conclusiones' : '+ Añadir conclusiones'}
+            </button>
+            {puedeEliminar && (
+              <button type="button" onClick={eliminar} style={{ background: '#fdecea', border: 'none', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#c0392b', cursor: 'pointer', marginLeft: 'auto' }}>Eliminar</button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Consultar con filtros ────────────────────────────────
+function Consultar({ sb, perfil, cat, onToast }) {
+  const [fCliente, setFCliente] = useState(null);
+  const [fCultivo, setFCultivo] = useState(null);
+  const [fPlaga, setFPlaga] = useState(null);
+  const [desde, setDesde] = useState('');
+  const [hasta, setHasta] = useState('');
+  const [filas, setFilas] = useState([]);
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState('');
+  const reqId = useRef(0);
+
+  useEffect(() => {
+    const mi = ++reqId.current;
+    setCargando(true); setError('');
+    let q = sb.from('tratamientos').select(SELECT_TRATAMIENTO)
+      .order('fecha_aplicacion', { ascending: false })
+      .order('creado_en', { ascending: false })
+      .limit(100);
+    if (fCliente) q = q.eq('cliente_id', fCliente.id);
+    if (fCultivo) q = q.eq('cultivo_id', fCultivo.id);
+    if (fPlaga) q = q.eq('plaga_id', fPlaga.id);
+    if (desde) q = q.gte('fecha_aplicacion', desde);
+    if (hasta) q = q.lte('fecha_aplicacion', hasta);
+    q.then(({ data, error }) => {
+      if (mi !== reqId.current) return; // llegó una respuesta más antigua
+      if (error) setError(error.message); else setFilas(data || []);
+      setCargando(false);
+    });
+  }, [fCliente, fCultivo, fPlaga, desde, hasta]);
+
+  const hayFiltros = fCliente || fCultivo || fPlaga || desde || hasta;
+
+  return (
+    <div>
+      <div style={{ background: '#fff', border: '0.5px solid #e4e4e0', borderRadius: 12, padding: '14px 14px 2px', marginBottom: 16 }}>
+        <Campo label="Cliente">
+          <CatalogSelect items={cat.clientes} value={fCliente} onChange={setFCliente} placeholder="Todos los clientes"
+            getLabel={c => c.nombre} getSub={c => (c.codigo ? `Nº ${c.codigo}` : '')} buscar={c => `${c.codigo || ''} ${c.nombre}`} />
+        </Campo>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 180px' }}>
+            <Campo label="Cultivo">
+              <CatalogSelect items={cat.cultivos} value={fCultivo} onChange={setFCultivo} placeholder="Todos los cultivos" getLabel={c => c.nombre} />
+            </Campo>
+          </div>
+          <div style={{ flex: '1 1 180px' }}>
+            <Campo label="Plaga / Enfermedad">
+              <CatalogSelect items={cat.plagas} value={fPlaga} onChange={setFPlaga} placeholder="Todas" getLabel={p => p.nombre} />
+            </Campo>
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 150px' }}>
+            <Campo label="Aplicado desde"><input type="date" value={desde} onChange={e => setDesde(e.target.value)} style={inp} /></Campo>
+          </div>
+          <div style={{ flex: '1 1 150px' }}>
+            <Campo label="Hasta"><input type="date" value={hasta} onChange={e => setHasta(e.target.value)} style={inp} /></Campo>
+          </div>
+        </div>
+        {hayFiltros && (
+          <button type="button" onClick={() => { setFCliente(null); setFCultivo(null); setFPlaga(null); setDesde(''); setHasta(''); }}
+            style={{ background: '#f0f0ec', border: '0.5px solid #ddd', borderRadius: 8, padding: '7px 12px', fontSize: 12, fontWeight: 600, color: '#888', cursor: 'pointer', marginBottom: 14 }}>✕ Limpiar filtros</button>
+        )}
+      </div>
+
+      {error && <div style={{ background: '#fdecea', color: '#c0392b', borderRadius: 10, padding: '10px 14px', fontSize: 13, marginBottom: 12 }}>{error}</div>}
+      {cargando ? (
+        <div style={{ textAlign: 'center', padding: 40, color: '#bbb', fontSize: 13 }}>Cargando…</div>
+      ) : (
+        <>
+          <div style={{ fontSize: 12, color: '#999', marginBottom: 10 }}>
+            {filas.length === 0 ? 'Sin resultados' : `${filas.length} tratamiento${filas.length !== 1 ? 's' : ''}${filas.length === 100 ? ' (mostrando los 100 más recientes; afina con los filtros)' : ''}`}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 40 }}>
+            {filas.map(t => (
+              <TarjetaTratamiento key={t.id} sb={sb} t={t} perfil={perfil} onToast={onToast}
+                onActualizado={(id, cambios) => setFilas(fs => fs.map(f => (f.id === id ? { ...f, ...cambios } : f)))}
+                onEliminado={id => setFilas(fs => fs.filter(f => f.id !== id))} />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── Pantalla principal de Tratamientos ───────────────────
+export default function Tratamientos({ sb, perfil, onVolver }) {
+  const [tab, setTab] = useState('nuevo');
+  const [cat, setCat] = useState(null);
+  const [errorCarga, setErrorCarga] = useState('');
+  const [nuevo, setNuevo] = useState(null); // { tipo, texto, aplicar }
+  const [toast, setToast] = useState(null);
+
+  function showToast(msg) { setToast(msg); setTimeout(() => setToast(null), 2800); }
+
+  useEffect(() => {
+    Promise.all([
+      cargarTodos(sb, 'clientes', 'nombre'),
+      cargarTodos(sb, 'tecnicos', 'nombre'),
+      cargarTodos(sb, 'cultivos', 'nombre'),
+      cargarTodos(sb, 'plagas', 'nombre'),
+      cargarTodos(sb, 'objetivos', 'nombre'),
+    ]).then(([clientes, tecnicos, cultivos, plagas, objetivos]) => {
+      setCat({ clientes, tecnicos, cultivos, plagas, objetivos });
+    }).catch(e => setErrorCarga(e.message || 'Error cargando datos'));
+  }, []);
+
+  async function crearCatalogo(tipo, vals) {
+    const conf = CONF_NUEVO[tipo];
+    const fila = { nombre: vals.nombre.trim() };
+    if (tipo === 'cliente') fila.codigo = (vals.codigo || '').trim() || null;
+    const { data, error } = await sb.from(conf.tabla).insert(fila).select().single();
+    if (error) {
+      if (error.code === '23505') throw new Error('Ya existe uno con ese nombre o número. Búscalo en la lista.');
+      throw error;
+    }
+    setCat(prev => ({ ...prev, [conf.tabla]: ordenarPorNombre([...prev[conf.tabla], data]) }));
+    return data;
+  }
+
+  const abrirNuevo = (tipo, texto, aplicar) => setNuevo({ tipo, texto, aplicar });
+
+  return (
+    <div style={{ minHeight: '100vh', background: '#f5faf5', fontFamily: 'DM Sans, sans-serif' }}>
+      <header style={{ background: '#fff', borderBottom: '0.5px solid #e4e4e0', padding: '0 16px', height: 56, display: 'flex', alignItems: 'center', gap: 12, boxShadow: '0 1px 8px rgba(0,0,0,0.06)', position: 'sticky', top: 0, zIndex: 40 }}>
+        <button type="button" onClick={onVolver}
+          style={{ background: VERDE, color: '#fff', border: 'none', borderRadius: 8, width: 34, height: 34, fontSize: 18, cursor: 'pointer', lineHeight: 1 }}>‹</button>
+        <div>
+          <div style={{ fontSize: 15, fontWeight: 700, color: '#1a1a1a' }}>🧪 Tratamientos</div>
+          <div style={{ fontSize: 11, color: '#aaa' }}>Registro y consulta de tratamientos</div>
+        </div>
+      </header>
+
+      <div style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
+        <div style={{ display: 'flex', background: '#e9ede9', borderRadius: 10, padding: 3, marginBottom: 18 }}>
+          {[{ id: 'nuevo', label: '➕ Subir tratamiento' }, { id: 'consultar', label: '🔎 Consultar' }].map(t => (
+            <button key={t.id} type="button" onClick={() => setTab(t.id)}
+              style={{ flex: 1, padding: '9px 6px', borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: 600,
+                background: tab === t.id ? '#fff' : 'transparent', color: tab === t.id ? '#1a1a1a' : '#8a948a',
+                boxShadow: tab === t.id ? '0 1px 4px rgba(0,0,0,0.1)' : 'none' }}>{t.label}</button>
+          ))}
+        </div>
+
+        {errorCarga ? (
+          <div style={{ background: '#fdecea', border: '0.5px solid #f5c0bc', color: '#c0392b', borderRadius: 10, padding: '14px 16px', fontSize: 13 }}>
+            No se pudieron cargar los datos de tratamientos: {errorCarga}
+            <div style={{ marginTop: 6, color: '#888' }}>Comprueba que se han creado las tablas en Supabase (script SQL de tratamientos).</div>
+          </div>
+        ) : !cat ? (
+          <div style={{ textAlign: 'center', padding: 50, color: '#bbb', fontSize: 13 }}>Cargando…</div>
+        ) : tab === 'nuevo' ? (
+          <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} onGuardado={() => showToast('✓ Tratamiento guardado')} />
+        ) : (
+          <Consultar sb={sb} perfil={perfil} cat={cat} onToast={showToast} />
+        )}
+      </div>
+
+      {nuevo && (
+        <NuevoModal
+          titulo={CONF_NUEVO[nuevo.tipo].titulo}
+          campos={CONF_NUEVO[nuevo.tipo].campos}
+          inicial={{ nombre: nuevo.texto }}
+          onCerrar={() => setNuevo(null)}
+          onGuardar={async vals => {
+            const creado = await crearCatalogo(nuevo.tipo, vals);
+            nuevo.aplicar(creado);
+            setNuevo(null);
+            showToast('✓ Añadido');
+          }} />
+      )}
+
+      {toast && (
+        <div style={{ position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)', background: '#1a1a1a', color: '#fff', borderRadius: 10, padding: '10px 18px', fontSize: 13, fontWeight: 500, boxShadow: '0 4px 20px rgba(0,0,0,0.3)', zIndex: 500, whiteSpace: 'nowrap' }}>{toast}</div>
+      )}
+    </div>
+  );
+}
