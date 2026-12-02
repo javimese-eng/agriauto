@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { useState, useEffect, useRef } from 'react';
+import Tratamientos from './Tratamientos.jsx';
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(window.innerWidth <= 640);
@@ -330,6 +331,12 @@ function Inicio({onSelect,perfil,onLogout}) {
             <div style={{marginLeft:'auto',color:'#ccc',fontSize:18}}>›</div>
           </div>
         ))}
+        <div onClick={()=>onSelect('tratamientos')} style={{width:'100%',maxWidth:420,background:'#fff',borderRadius:14,padding:'20px 24px',cursor:'pointer',border:'1.5px solid transparent',boxShadow:'0 2px 12px rgba(0,0,0,0.07)',transition:'all .18s',display:'flex',alignItems:'center',gap:16,animation:'fadein .3s ease'}}
+  onMouseEnter={e=>{e.currentTarget.style.borderColor='#3a9e3f';}} onMouseLeave={e=>{e.currentTarget.style.borderColor='transparent';}}>
+  <div style={{width:48,height:48,borderRadius:12,background:'#3a9e3f18',display:'flex',alignItems:'center',justifyContent:'center',fontSize:24}}>🧪</div>
+  <div><div style={{fontWeight:600,fontSize:15,color:'#1a1a1a'}}>Tratamientos</div><div style={{fontSize:12,color:'#aaa'}}>Registrar y consultar tratamientos</div></div>
+  <div style={{marginLeft:'auto',color:'#ccc',fontSize:18}}>›</div>
+</div>
       </div>
     </div>
     {showAdmin && perfil?.es_admin && <PanelAdmin perfil={perfil} onCerrar={()=>setShowAdmin(false)}/>}
@@ -1783,6 +1790,7 @@ function App() {
   if(checkingAuth) return <Spinner msg="Cargando…"/>;
   if(!usuario) return <PantallaAuth onLogin={(u,p)=>{setUsuario(u);setPerfil(p);}}/>;
   if(!tablero) return <Inicio onSelect={setTablero} perfil={perfil} onLogout={handleLogout}/>;
+  if(tablero==='tratamientos') return <Tratamientos sb={sb} perfil={perfil} onVolver={()=>setTablero(null)}/>;
   return <Tablero tableroId={tablero} onVolver={()=>setTablero(null)} perfil={perfil} onLogout={handleLogout} pedidoDestino={pedidoDestino} onPedidoDestinoUsado={()=>setPedidoDestino(null)}/>;
 }
 
