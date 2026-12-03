@@ -3,7 +3,12 @@ import { generarInformePdf } from './informePdf.js';
 
 // ── Constantes ───────────────────────────────────────────
 const VERDE = '#3a9e3f';
-const UNIDADES = ['Kg-Lt/1000', 'Kg-Lt/Ha'];
+const UNIDADES = ['Kg-Lt/1000', 'Kg-Lt/Ha', 'L/cuba', 'kg/cuba', 'g/cuba', 'cc/cuba'];
+const UNIDAD_TXT = {
+  'Kg-Lt/1000': 'Kg-Lt / 1000', 'Kg-Lt/Ha': 'Kg-Lt / Hectárea',
+  'L/cuba': 'L por cuba', 'kg/cuba': 'kg por cuba', 'g/cuba': 'g por cuba', 'cc/cuba': 'cc por cuba',
+};
+const unidadTxt = u => UNIDAD_TXT[u] || u;
 const RESULTADOS = [
   { id: 'pendiente',     label: 'Pendiente de valorar', bg: '#f0f0ec', color: '#888' },
   { id: 'satisfactorio', label: 'Satisfactorio',        bg: '#e8f5e9', color: '#2e7d32' },
@@ -29,6 +34,7 @@ const CONF_NUEVO = {
 
 const SELECT_TRATAMIENTO = `
   id, anio, num_informe, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
+  caldo_litros, plaga_texto, notas_importacion,
   cliente_id, tecnico_id, cultivo_id, variedad_id, finca_id,
   cliente:clientes(codigo, nombre),
   tecnico:tecnicos(nombre),
@@ -37,7 +43,7 @@ const SELECT_TRATAMIENTO = `
   finca:fincas(nombre, poblacion),
   plagas_rel:tratamiento_plagas(id, plaga_id, plaga:plagas(nombre)),
   objetivos_rel:tratamiento_objetivos(id, objetivo_id, objetivo:objetivos(nombre)),
-  productos:tratamiento_productos(id, producto, dosis, unidad, orden)
+  productos:tratamiento_productos(id, producto, dosis, unidad, orden, materia_activa)
 `;
 
 const inp = {
@@ -83,6 +89,7 @@ function aInforme(t) {
     productos: [...(t.productos || [])].sort((a, b) => a.orden - b.orden),
     conclusiones: t.conclusiones,
     resultado: t.resultado,
+    caldo_litros: t.caldo_litros,
   };
 }
 function ordenarPorNombre(arr) {
@@ -100,7 +107,7 @@ async function cargarTodos(sb, tabla, orden) {
   return out.filter(x => x.activo !== false);
 }
 function filasVacias() {
-  return Array.from({ length: FILAS_INICIALES }, () => ({ producto: '', dosis: '', unidad: UNIDADES[0] }));
+  return Array.from({ length: FILAS_INICIALES }, () => ({ producto: '', dosis: '', unidad: UNIDADES[0], materia_activa: '' }));
 }
 
 // ── Componentes pequeños ─────────────────────────────────
@@ -284,24 +291,50 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
   const [productos, setProductos] = useState(() => {
     if (!inicial) return filasVacias();
     const ps = [...(inicial.productos || [])].sort((a, b) => a.orden - b.orden)
-      .map(p => ({ producto: p.producto, dosis: fmtDosis(p.dosis), unidad: p.unidad }));
+      .map(p => ({ producto: p.producto, dosis: fmtDosis(p.dosis), unidad: p.unidad, materia_activa: p.materia_activa || '' }));
     return ps.length ? ps : filasVacias();
   });
+  const [caldo, setCaldo] = useState(inicial?.caldo_litros ? String(inicial.caldo_litros) : '');
   const [conclusiones, setConclusiones] = useState(inicial?.conclusiones || '');
   const [resultado, setResultado] = useState(inicial?.resultado || 'pendiente');
   const [error, setError] = useState('');
   const [guardando, setGuardando] = useState(false);
 
   function setProd(i, campo, valor) {
-    setProductos(ps => ps.map((p, j) => (j === i ? { ...p, [campo]: valor } : p)));
+    setProductos(ps => ps.map((p, j) => {
+      if (j !== i) return p;
+      const n = { ...p, [campo]: valor };
+      if (campo === 'producto') {
+        // si el nombre coincide con un producto del catálogo, se rellena su composición
+        const c = cat.productos.find(x => norm(x.nombre) === norm(valor));
+        n.materia_activa = c && c.materia_activa ? c.materia_activa : (c ? '' : p.materia_activa);
+      }
+      return n;
+    }));
   }
+
+  // Si un producto del catálogo no tenía composición y se ha escrito una, se guarda para próximas veces
+  async function completarCatalogo(filas) {
+    for (const p of filas) {
+      const ma = (p.materia_activa || '').trim();
+      if (!ma) continue;
+      const c = cat.productos.find(x => norm(x.nombre) === norm(p.producto));
+      if (c && !c.materia_activa) {
+        const { error } = await sb.from('catalogo_productos').update({ materia_activa: ma }).eq('id', c.id);
+        if (!error) c.materia_activa = ma;
+      }
+    }
+  }
+
+  const conCuba = productos.some(p => (p.unidad || '').endsWith('/cuba'));
 
   function validar() {
     if (!cliente) return 'Selecciona un cliente.';
     if (!fecha) return 'Indica la fecha de aplicación.';
-    if (!tecnico) return 'Selecciona el técnico.';
-    if (!cultivo) return 'Selecciona el cultivo.';
-    if (plagasElegidas.length === 0 && objetivosElegidos.length === 0) return 'Indica la plaga/enfermedad o el objetivo del tratamiento (al menos uno).';
+    const importado = inicial?.origen === 'importado'; // los importados pueden tener datos sin completar
+    if (!tecnico && !importado) return 'Selecciona el técnico.';
+    if (!cultivo && !importado) return 'Selecciona el cultivo.';
+    if (plagasElegidas.length === 0 && objetivosElegidos.length === 0 && !importado) return 'Indica la plaga/enfermedad o el objetivo del tratamiento (al menos uno).';
     const rellenas = productos.filter(p => p.producto.trim() || String(p.dosis).trim());
     if (rellenas.length === 0) return 'Añade al menos un producto con su dosis.';
     for (const p of rellenas) {
@@ -324,8 +357,9 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
     const filas = productos.filter(p => p.producto.trim() || String(p.dosis).trim());
     const datos = {
       cliente_id: cliente.id,
-      tecnico_id: tecnico.id,
-      cultivo_id: cultivo.id,
+      tecnico_id: tecnico ? tecnico.id : null,
+      cultivo_id: cultivo ? cultivo.id : null,
+      caldo_litros: conCuba && Number.isFinite(numero(caldo)) ? Math.round(numero(caldo)) : null,
       variedad_id: variedad ? variedad.id : null,
       finca_id: finca ? finca.id : null,
       fecha_aplicacion: fecha,
@@ -340,12 +374,13 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
       fecha_aplicacion: fecha,
       cliente: { codigo: cliente.codigo, nombre: cliente.nombre },
       finca: finca ? { nombre: finca.nombre, poblacion: finca.poblacion } : null,
-      tecnico: tecnico.nombre,
-      cultivo: cultivo.nombre,
+      tecnico: tecnico ? tecnico.nombre : '',
+      cultivo: cultivo ? cultivo.nombre : '',
+      caldo_litros: conCuba && Number.isFinite(numero(caldo)) ? Math.round(numero(caldo)) : null,
       variedad: variedad ? variedad.nombre : null,
       plagas: plagasElegidas.map(x => x.nombre),
       objetivos: objetivosElegidos.map(x => x.nombre),
-      productos: filas.map(p => ({ producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad })),
+      productos: filas.map(p => ({ producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad, materia_activa: p.materia_activa.trim() || null })),
       conclusiones: conclusiones.trim(),
       resultado,
     });
@@ -356,7 +391,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
     };
     const idsObjetivos = [...new Set(objetivosElegidos.map(x => x.id))];
     const filasObjetivos = id => idsObjetivos.map(oid => ({ tratamiento_id: id, objetivo_id: oid }));
-    const filasDb = id => filas.map((p, i) => ({ tratamiento_id: id, orden: i, producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad }));
+    const filasDb = id => filas.map((p, i) => ({ tratamiento_id: id, orden: i, producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad, materia_activa: p.materia_activa.trim() || null }));
 
     if (editando) {
       const { error: u1 } = await sb.from('tratamientos').update(datos).eq('id', inicial.id);
@@ -393,6 +428,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
       }
       const avisoPdf = await intentaPdf(inicial.id, inicial.anio ? `T${inicial.anio}${inicial.num_informe}` : null);
       setGuardando(false);
+      await completarCatalogo(filas);
       onGuardado(avisoPdf);
       return;
     }
@@ -434,6 +470,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
     const avisoPdf = await intentaPdf(t.id, t.anio ? `T${t.anio}${t.num_informe}` : null);
     setGuardando(false);
     reiniciar();
+    await completarCatalogo(filas);
     onGuardado(avisoPdf);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -564,10 +601,12 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
           <div key={i} style={{ background: '#fff', border: '0.5px solid #e4e4e0', borderRadius: 12, padding: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <ProductoInput productos={cat.productos} value={p.producto} onChange={v => setProd(i, 'producto', v)}
               placeholder={`Producto ${i + 1} (escribe para buscar)`} />
+            <input value={p.materia_activa} autoComplete="off" onChange={e => setProd(i, 'materia_activa', e.target.value)}
+              placeholder="Materia activa / composición (opcional)" style={{ ...inp, flex: '1 1 100%', fontSize: 13 }} />
             <input value={p.dosis} inputMode="decimal" autoComplete="off" onChange={e => setProd(i, 'dosis', e.target.value)}
               placeholder="Dosis" style={{ ...inp, flex: '1 1 90px', width: 'auto' }} />
             <select value={p.unidad} onChange={e => setProd(i, 'unidad', e.target.value)} style={{ ...inp, flex: '1 1 130px', width: 'auto' }}>
-              {UNIDADES.map(u => <option key={u} value={u}>{u}</option>)}
+              {UNIDADES.map(u => <option key={u} value={u}>{unidadTxt(u)}</option>)}
             </select>
             {productos.length > 1 && (
               <button type="button" onClick={() => setProductos(ps => ps.filter((_, j) => j !== i))}
@@ -576,10 +615,17 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
           </div>
         ))}
       </div>
-      <button type="button" onClick={() => setProductos(ps => [...ps, { producto: '', dosis: '', unidad: UNIDADES[0] }])}
+      <button type="button" onClick={() => setProductos(ps => [...ps, { producto: '', dosis: '', unidad: UNIDADES[0], materia_activa: '' }])}
         style={{ marginTop: 10, background: '#e8f5e9', border: '0.5px solid #b5d9b6', color: '#2e7d32', borderRadius: 9, padding: '9px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
         + Añadir otro producto
       </button>
+      {conCuba && (
+        <div style={{ marginTop: 14 }}>
+          <Campo label="Caldo por cuba (litros)" hint="Opcional. Volumen de caldo al que se refieren las dosis «por cuba».">
+            <input value={caldo} inputMode="numeric" autoComplete="off" onChange={e => setCaldo(e.target.value)} placeholder="Ej: 2000" style={{ ...inp, maxWidth: 200 }} />
+          </Campo>
+        </div>
+      )}
 
       <div style={{ fontSize: 15, fontWeight: 700, color: '#1a1a1a', margin: '26px 0 10px' }}>Resumen de conclusiones</div>
       <div style={{ fontSize: 11, color: '#999', marginBottom: 10 }}>Opcional. Se puede completar más adelante desde Consultar.</div>
@@ -649,7 +695,7 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, abrirEditarFinca, 
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'flex-start' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 15, fontWeight: 700, color: '#1a1a1a' }}>{t.cliente?.nombre}</div>
-          <div style={{ fontSize: 11, color: '#aaa' }}>{t.cliente?.codigo ? `Nº ${t.cliente.codigo} · ` : ''}{t.tecnico?.nombre}</div>
+          <div style={{ fontSize: 11, color: '#aaa' }}>{t.cliente?.codigo ? `Nº ${t.cliente.codigo} · ` : ''}{t.tecnico?.nombre || 'Técnico sin indicar'}</div>
         </div>
         <div style={{ textAlign: 'right' }}>
           <div style={{ fontFamily: 'DM Mono, monospace', fontSize: 12, color: '#888', whiteSpace: 'nowrap' }}>{fmtFecha(t.fecha_aplicacion)}</div>
@@ -658,11 +704,17 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, abrirEditarFinca, 
       </div>
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
-        {t.finca && <span style={{ fontSize: 11, fontWeight: 600, background: '#fff3e0', color: '#b26a00', padding: '3px 9px', borderRadius: 20 }}>📍 {t.finca.nombre} · {t.finca.poblacion}</span>}
-        <span style={{ fontSize: 11, fontWeight: 600, background: '#e8f5e9', color: '#2e7d32', padding: '3px 9px', borderRadius: 20 }}>🌱 {t.cultivo?.nombre}{t.variedad ? ` · ${t.variedad.nombre}` : ''}</span>
+        {t.finca && <span style={{ fontSize: 11, fontWeight: 600, background: '#fff3e0', color: '#b26a00', padding: '3px 9px', borderRadius: 20 }}>📍 {t.finca.nombre}{t.finca.poblacion ? ` · ${t.finca.poblacion}` : ''}</span>}
+        <span style={{ fontSize: 11, fontWeight: 600, background: '#e8f5e9', color: '#2e7d32', padding: '3px 9px', borderRadius: 20 }}>🌱 {t.cultivo?.nombre || 'Cultivo sin indicar'}{t.variedad ? ` · ${t.variedad.nombre}` : ''}</span>
         {(t.plagas_rel || []).map(r => (
           <span key={r.id} style={{ fontSize: 11, fontWeight: 600, background: '#fdecea', color: '#c0392b', padding: '3px 9px', borderRadius: 20 }}>🐛 {r.plaga?.nombre}</span>
         ))}
+        {(t.plagas_rel || []).length === 0 && t.plaga_texto && (
+          <span style={{ fontSize: 11, fontWeight: 600, background: '#fdecea', color: '#c0392b', padding: '3px 9px', borderRadius: 20 }}>🐛 {t.plaga_texto}</span>
+        )}
+        {t.origen === 'importado' && (
+          <span style={{ fontSize: 11, fontWeight: 600, background: '#f0f0ec', color: '#888', padding: '3px 9px', borderRadius: 20 }}>Importado</span>
+        )}
         {(t.objetivos_rel || []).map(r => (
           <span key={r.id} style={{ fontSize: 11, fontWeight: 600, background: '#eef3fb', color: '#2c5aa0', padding: '3px 9px', borderRadius: 20 }}>🎯 {r.objetivo?.nombre}</span>
         ))}
@@ -672,11 +724,17 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, abrirEditarFinca, 
       <div style={{ borderTop: '0.5px solid #f0f0ec', paddingTop: 8 }}>
         {productos.map((p, i) => (
           <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 13, padding: '3px 0' }}>
-            <span style={{ color: '#1a1a1a' }}>{p.producto}</span>
-            <span style={{ color: '#666', whiteSpace: 'nowrap' }}>{fmtDosis(p.dosis)} {p.unidad}</span>
+            <span style={{ color: '#1a1a1a' }}>{p.producto}{p.materia_activa && <span style={{ display: 'block', fontSize: 11, color: '#888' }}>{p.materia_activa}</span>}</span>
+            <span style={{ color: '#666', whiteSpace: 'nowrap' }}>{fmtDosis(p.dosis)} {unidadTxt(p.unidad)}</span>
           </div>
         ))}
+        {t.caldo_litros && productos.some(p => (p.unidad || '').endsWith('/cuba')) && (
+          <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>Dosis por cuba de {t.caldo_litros} L de caldo</div>
+        )}
       </div>
+      {t.notas_importacion && (
+        <div style={{ fontSize: 11, color: '#aaa', marginTop: 8, lineHeight: 1.4 }}>{t.notas_importacion}</div>
+      )}
 
       {editando ? (
         <div style={{ marginTop: 10 }}>
