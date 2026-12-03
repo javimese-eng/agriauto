@@ -159,6 +159,41 @@ function CatalogSelect({ items, value, onChange, onNuevo, placeholder, getLabel,
   );
 }
 
+// Campo de texto libre con sugerencias del catálogo de productos
+function ProductoInput({ productos, value, onChange, placeholder }) {
+  const [abierto, setAbierto] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    function fuera(e) { if (ref.current && !ref.current.contains(e.target)) setAbierto(false); }
+    document.addEventListener('mousedown', fuera);
+    document.addEventListener('touchstart', fuera);
+    return () => { document.removeEventListener('mousedown', fuera); document.removeEventListener('touchstart', fuera); };
+  }, []);
+  const sugerencias = useMemo(() => {
+    const ts = norm(value).split(' ').filter(Boolean);
+    if (!ts.length) return [];
+    return productos.filter(p => { const h = norm(p.nombre); return ts.every(t => h.includes(t)); }).slice(0, 8);
+  }, [productos, value]);
+  const exacto = sugerencias.length === 1 && norm(sugerencias[0].nombre) === norm(value);
+  return (
+    <div ref={ref} style={{ position: 'relative', flex: '1 1 100%' }}>
+      <input value={value} autoComplete="off" placeholder={placeholder}
+        onChange={e => { onChange(e.target.value); setAbierto(true); }}
+        onFocus={() => setAbierto(true)} style={inp} />
+      {abierto && sugerencias.length > 0 && !exacto && (
+        <div style={{ position: 'absolute', left: 0, right: 0, top: '100%', marginTop: 4, background: '#fff', border: '0.5px solid #ddd', borderRadius: 10, boxShadow: '0 8px 24px rgba(0,0,0,0.14)', zIndex: 50, maxHeight: 260, overflowY: 'auto' }}>
+          {sugerencias.map(p => (
+            <div key={p.id} onClick={() => { onChange(p.nombre); setAbierto(false); }}
+              style={{ padding: '9px 12px', cursor: 'pointer', fontSize: 14, borderBottom: '0.5px solid #f3f3f0' }}
+              onMouseEnter={e => { e.currentTarget.style.background = '#f5faf5'; }}
+              onMouseLeave={e => { e.currentTarget.style.background = '#fff'; }}>{p.nombre}</div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function NuevoModal({ titulo, campos, inicial, onGuardar, onCerrar }) {
   const [vals, setVals] = useState(inicial || {});
   const [error, setError] = useState('');
@@ -366,8 +401,8 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {productos.map((p, i) => (
           <div key={i} style={{ background: '#fff', border: '0.5px solid #e4e4e0', borderRadius: 12, padding: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <input value={p.producto} autoComplete="off" onChange={e => setProd(i, 'producto', e.target.value)}
-              placeholder={`Producto ${i + 1}`} style={{ ...inp, flex: '1 1 100%' }} />
+            <ProductoInput productos={cat.productos} value={p.producto} onChange={v => setProd(i, 'producto', v)}
+              placeholder={`Producto ${i + 1} (escribe para buscar)`} />
             <input value={p.dosis} inputMode="decimal" autoComplete="off" onChange={e => setProd(i, 'dosis', e.target.value)}
               placeholder="Dosis" style={{ ...inp, flex: '1 1 90px', width: 'auto' }} />
             <select value={p.unidad} onChange={e => setProd(i, 'unidad', e.target.value)} style={{ ...inp, flex: '1 1 130px', width: 'auto' }}>
@@ -624,8 +659,9 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
       cargarTodos(sb, 'variedades', 'nombre'),
       cargarTodos(sb, 'plagas', 'nombre'),
       cargarTodos(sb, 'objetivos', 'nombre'),
-    ]).then(([clientes, tecnicos, cultivos, variedades, plagas, objetivos]) => {
-      setCat({ clientes, tecnicos, cultivos, variedades, plagas, objetivos });
+      cargarTodos(sb, 'catalogo_productos', 'nombre'),
+    ]).then(([clientes, tecnicos, cultivos, variedades, plagas, objetivos, productos]) => {
+      setCat({ clientes, tecnicos, cultivos, variedades, plagas, objetivos, productos });
     }).catch(e => setErrorCarga(e.message || 'Error cargando datos'));
   }, []);
 
