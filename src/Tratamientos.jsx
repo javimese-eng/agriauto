@@ -17,16 +17,18 @@ const CONF_NUEVO = {
   ]},
   tecnico:  { titulo: 'Nuevo técnico',               tabla: 'tecnicos',  campos: [{ key: 'nombre', label: 'Nombre', requerido: true }] },
   cultivo:  { titulo: 'Nuevo cultivo',               tabla: 'cultivos',  campos: [{ key: 'nombre', label: 'Cultivo', requerido: true }] },
+  variedad: { titulo: 'Nueva variedad', tabla: 'variedades', campos: [{ key: 'nombre', label: 'Variedad', requerido: true }] },
   plaga:    { titulo: 'Nueva plaga / enfermedad',    tabla: 'plagas',    campos: [{ key: 'nombre', label: 'Plaga o enfermedad', requerido: true }] },
   objetivo: { titulo: 'Nuevo objetivo del tratamiento', tabla: 'objetivos', campos: [{ key: 'nombre', label: 'Objetivo', requerido: true }] },
 };
 
 const SELECT_TRATAMIENTO = `
   id, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
-  cliente_id, tecnico_id, cultivo_id, plaga_id, objetivo_id,
+  cliente_id, tecnico_id, cultivo_id, variedad_id, plaga_id, objetivo_id,
   cliente:clientes(codigo, nombre),
   tecnico:tecnicos(nombre),
   cultivo:cultivos(nombre),
+  variedad:variedades(nombre),
   plaga:plagas(nombre),
   objetivo:objetivos(nombre),
   productos:tratamiento_productos(id, producto, dosis, unidad, orden)
@@ -203,6 +205,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
   const [fecha, setFecha] = useState(inicial ? inicial.fecha_aplicacion : hoy());
   const [tecnico, setTecnico] = useState(() => buscar(cat.tecnicos, inicial?.tecnico_id));
   const [cultivo, setCultivo] = useState(() => buscar(cat.cultivos, inicial?.cultivo_id));
+  const [variedad, setVariedad] = useState(() => buscar(cat.variedades, inicial?.variedad_id));
   const [plaga, setPlaga] = useState(() => buscar(cat.plagas, inicial?.plaga_id));
   const [objetivo, setObjetivo] = useState(() => buscar(cat.objetivos, inicial?.objetivo_id));
   const [productos, setProductos] = useState(() => {
@@ -236,7 +239,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
   }
 
   function reiniciar() {
-    setCliente(null); setFecha(hoy()); setCultivo(null); setPlaga(null); setObjetivo(null);
+    setCliente(null); setFecha(hoy()); setCultivo(null); setVariedad(null); setPlaga(null); setObjetivo(null);
     setProductos(filasVacias()); setConclusiones(''); setResultado('pendiente'); setError('');
   }
 
@@ -250,6 +253,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       cliente_id: cliente.id,
       tecnico_id: tecnico.id,
       cultivo_id: cultivo.id,
+      variedad_id: variedad ? variedad.id : null,
       plaga_id: plaga ? plaga.id : null,
       objetivo_id: objetivo ? objetivo.id : null,
       fecha_aplicacion: fecha,
@@ -328,9 +332,20 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       </Campo>
 
       <Campo label="Cultivo" requerido>
-        <CatalogSelect items={cat.cultivos} value={cultivo} onChange={setCultivo}
+        <CatalogSelect items={cat.cultivos} value={cultivo}
+          onChange={c => { setCultivo(c); if (variedad && (!c || variedad.cultivo_id !== c.id)) setVariedad(null); }}
           onNuevo={texto => abrirNuevo('cultivo', texto, setCultivo)}
           placeholder="Seleccionar cultivo…" getLabel={c => c.nombre} />
+      </Campo>
+
+      <Campo label="Variedad" hint="Opcional. Solo aparecen las variedades del cultivo elegido.">
+        {cultivo ? (
+          <CatalogSelect key={cultivo.id} items={cat.variedades.filter(v => v.cultivo_id === cultivo.id)} value={variedad} onChange={setVariedad}
+            onNuevo={texto => abrirNuevo('variedad', texto, setVariedad, { cultivo_id: cultivo.id, cultivo_nombre: cultivo.nombre })}
+            placeholder={`Variedad de ${cultivo.nombre.toLowerCase()}…`} getLabel={v => v.nombre} />
+        ) : (
+          <div style={{ ...inp, background: '#f8f8f6', color: '#bbb' }}>Primero elige el cultivo</div>
+        )}
       </Campo>
 
       <div style={{ background: '#fff', border: '0.5px solid #e4e4e0', borderRadius: 12, padding: '14px 14px 2px', marginBottom: 14 }}>
@@ -439,7 +454,7 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, onEditado, onActua
       </div>
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
-        <span style={{ fontSize: 11, fontWeight: 600, background: '#e8f5e9', color: '#2e7d32', padding: '3px 9px', borderRadius: 20 }}>🌱 {t.cultivo?.nombre}</span>
+        <span style={{ fontSize: 11, fontWeight: 600, background: '#e8f5e9', color: '#2e7d32', padding: '3px 9px', borderRadius: 20 }}>🌱 {t.cultivo?.nombre}{t.variedad ? ` · ${t.variedad.nombre}` : ''}</span>
         {t.plaga && <span style={{ fontSize: 11, fontWeight: 600, background: '#fdecea', color: '#c0392b', padding: '3px 9px', borderRadius: 20 }}>🐛 {t.plaga.nombre}</span>}
         {t.objetivo && <span style={{ fontSize: 11, fontWeight: 600, background: '#eef3fb', color: '#2c5aa0', padding: '3px 9px', borderRadius: 20 }}>🎯 {t.objetivo.nombre}</span>}
         <span style={{ fontSize: 11, fontWeight: 600, background: r.bg, color: r.color, padding: '3px 9px', borderRadius: 20 }}>{r.label}</span>
@@ -499,6 +514,7 @@ function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
   const [fCliente, setFCliente] = useState(null);
   const [fCultivo, setFCultivo] = useState(null);
   const [fPlaga, setFPlaga] = useState(null);
+  const [fVariedad, setFVariedad] = useState(null);
   const [desde, setDesde] = useState('');
   const [hasta, setHasta] = useState('');
   const [filas, setFilas] = useState([]);
@@ -515,6 +531,7 @@ function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
       .limit(100);
     if (fCliente) q = q.eq('cliente_id', fCliente.id);
     if (fCultivo) q = q.eq('cultivo_id', fCultivo.id);
+    if (fVariedad) q = q.eq('variedad_id', fVariedad.id);
     if (fPlaga) q = q.eq('plaga_id', fPlaga.id);
     if (desde) q = q.gte('fecha_aplicacion', desde);
     if (hasta) q = q.lte('fecha_aplicacion', hasta);
@@ -523,9 +540,9 @@ function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
       if (error) setError(error.message); else setFilas(data || []);
       setCargando(false);
     });
-  }, [fCliente, fCultivo, fPlaga, desde, hasta, recarga]);
+  }, [fCliente, fCultivo, fVariedad, fPlaga, desde, hasta, recarga]);
 
-  const hayFiltros = fCliente || fCultivo || fPlaga || desde || hasta;
+  const hayFiltros = fCliente || fCultivo || fVariedad || fPlaga || desde || hasta;
 
   return (
     <div>
@@ -537,9 +554,16 @@ function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           <div style={{ flex: '1 1 180px' }}>
             <Campo label="Cultivo">
-              <CatalogSelect items={cat.cultivos} value={fCultivo} onChange={setFCultivo} placeholder="Todos los cultivos" getLabel={c => c.nombre} />
+              <CatalogSelect items={cat.cultivos} value={fCultivo} onChange={c => { setFCultivo(c); setFVariedad(null); }} placeholder="Todos los cultivos" getLabel={c => c.nombre} />
             </Campo>
           </div>
+          {fCultivo && (
+            <div style={{ flex: '1 1 180px' }}>
+              <Campo label="Variedad">
+                <CatalogSelect key={fCultivo.id} items={cat.variedades.filter(v => v.cultivo_id === fCultivo.id)} value={fVariedad} onChange={setFVariedad} placeholder="Todas las variedades" getLabel={v => v.nombre} />
+              </Campo>
+            </div>
+          )}
           <div style={{ flex: '1 1 180px' }}>
             <Campo label="Plaga / Enfermedad">
               <CatalogSelect items={cat.plagas} value={fPlaga} onChange={setFPlaga} placeholder="Todas" getLabel={p => p.nombre} />
@@ -555,7 +579,7 @@ function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
           </div>
         </div>
         {hayFiltros && (
-          <button type="button" onClick={() => { setFCliente(null); setFCultivo(null); setFPlaga(null); setDesde(''); setHasta(''); }}
+          <button type="button" onClick={() => { setFCliente(null); setFCultivo(null); setFVariedad(null); setFPlaga(null); setDesde(''); setHasta(''); }}
             style={{ background: '#f0f0ec', border: '0.5px solid #ddd', borderRadius: 8, padding: '7px 12px', fontSize: 12, fontWeight: 600, color: '#888', cursor: 'pointer', marginBottom: 14 }}>✕ Limpiar filtros</button>
         )}
       </div>
@@ -597,27 +621,29 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
       cargarTodos(sb, 'clientes', 'nombre'),
       cargarTodos(sb, 'tecnicos', 'nombre'),
       cargarTodos(sb, 'cultivos', 'nombre'),
+      cargarTodos(sb, 'variedades', 'nombre'),
       cargarTodos(sb, 'plagas', 'nombre'),
       cargarTodos(sb, 'objetivos', 'nombre'),
-    ]).then(([clientes, tecnicos, cultivos, plagas, objetivos]) => {
-      setCat({ clientes, tecnicos, cultivos, plagas, objetivos });
+    ]).then(([clientes, tecnicos, cultivos, variedades, plagas, objetivos]) => {
+      setCat({ clientes, tecnicos, cultivos, variedades, plagas, objetivos });
     }).catch(e => setErrorCarga(e.message || 'Error cargando datos'));
   }, []);
 
-  async function crearCatalogo(tipo, vals) {
+  async function crearCatalogo(tipo, vals, extra) {
     const conf = CONF_NUEVO[tipo];
     const fila = { nombre: vals.nombre.trim() };
+    if (tipo === 'variedad') fila.cultivo_id = extra.cultivo_id;
     if (tipo === 'cliente') fila.codigo = (vals.codigo || '').trim() || null;
     const { data, error } = await sb.from(conf.tabla).insert(fila).select().single();
     if (error) {
-      if (error.code === '23505') throw new Error('Ya existe uno con ese nombre o número. Búscalo en la lista.');
+      if (error.code === '23505') throw new Error('Ya existe uno con ese nombre o número (en variedades, para ese cultivo). Búscalo en la lista.');
       throw error;
     }
     setCat(prev => ({ ...prev, [conf.tabla]: ordenarPorNombre([...prev[conf.tabla], data]) }));
     return data;
   }
 
-  const abrirNuevo = (tipo, texto, aplicar) => setNuevo({ tipo, texto, aplicar });
+  const abrirNuevo = (tipo, texto, aplicar, extra) => setNuevo({ tipo, texto, aplicar, extra });
 
   return (
     <div style={{ minHeight: '100vh', background: '#f5faf5', fontFamily: 'DM Sans, sans-serif' }}>
@@ -656,12 +682,12 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
 
       {nuevo && (
         <NuevoModal
-          titulo={CONF_NUEVO[nuevo.tipo].titulo}
+          titulo={nuevo.tipo === 'variedad' ? `Nueva variedad de ${nuevo.extra.cultivo_nombre.toLowerCase()}` : CONF_NUEVO[nuevo.tipo].titulo}
           campos={CONF_NUEVO[nuevo.tipo].campos}
           inicial={{ nombre: nuevo.texto }}
           onCerrar={() => setNuevo(null)}
           onGuardar={async vals => {
-            const creado = await crearCatalogo(nuevo.tipo, vals);
+            const creado = await crearCatalogo(nuevo.tipo, vals, nuevo.extra);
             nuevo.aplicar(creado);
             setNuevo(null);
             showToast('✓ Añadido');
