@@ -23,12 +23,13 @@ const CONF_NUEVO = {
 
 const SELECT_TRATAMIENTO = `
   id, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
+  cliente_id, tecnico_id, cultivo_id, plaga_id, objetivo_id,
   cliente:clientes(codigo, nombre),
   tecnico:tecnicos(nombre),
   cultivo:cultivos(nombre),
   plaga:plagas(nombre),
   objetivo:objetivos(nombre),
-  productos:tratamiento_productos(producto, dosis, unidad, orden)
+  productos:tratamiento_productos(id, producto, dosis, unidad, orden)
 `;
 
 const inp = {
@@ -195,16 +196,23 @@ function NuevoModal({ titulo, campos, inicial, onGuardar, onCerrar }) {
 }
 
 // ── Formulario: Subir tratamiento ────────────────────────
-function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado }) {
-  const [cliente, setCliente] = useState(null);
-  const [fecha, setFecha] = useState(hoy());
-  const [tecnico, setTecnico] = useState(null);
-  const [cultivo, setCultivo] = useState(null);
-  const [plaga, setPlaga] = useState(null);
-  const [objetivo, setObjetivo] = useState(null);
-  const [productos, setProductos] = useState(filasVacias());
-  const [conclusiones, setConclusiones] = useState('');
-  const [resultado, setResultado] = useState('pendiente');
+function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, onCancelar }) {
+  const editando = !!inicial;
+  const buscar = (lista, id) => (id ? lista.find(x => x.id === id) || null : null);
+  const [cliente, setCliente] = useState(() => buscar(cat.clientes, inicial?.cliente_id));
+  const [fecha, setFecha] = useState(inicial ? inicial.fecha_aplicacion : hoy());
+  const [tecnico, setTecnico] = useState(() => buscar(cat.tecnicos, inicial?.tecnico_id));
+  const [cultivo, setCultivo] = useState(() => buscar(cat.cultivos, inicial?.cultivo_id));
+  const [plaga, setPlaga] = useState(() => buscar(cat.plagas, inicial?.plaga_id));
+  const [objetivo, setObjetivo] = useState(() => buscar(cat.objetivos, inicial?.objetivo_id));
+  const [productos, setProductos] = useState(() => {
+    if (!inicial) return filasVacias();
+    const ps = [...(inicial.productos || [])].sort((a, b) => a.orden - b.orden)
+      .map(p => ({ producto: p.producto, dosis: fmtDosis(p.dosis), unidad: p.unidad }));
+    return ps.length ? ps : filasVacias();
+  });
+  const [conclusiones, setConclusiones] = useState(inicial?.conclusiones || '');
+  const [resultado, setResultado] = useState(inicial?.resultado || 'pendiente');
   const [error, setError] = useState('');
   const [guardando, setGuardando] = useState(false);
 
@@ -234,11 +242,11 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado }) {
 
   async function guardar() {
     const err = validar();
-    if (err) { setError(err); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (err) { setError(err); if (!editando) window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     setGuardando(true); setError('');
 
     const filas = productos.filter(p => p.producto.trim() || String(p.dosis).trim());
-    const { data: t, error: e1 } = await sb.from('tratamientos').insert({
+    const datos = {
       cliente_id: cliente.id,
       tecnico_id: tecnico.id,
       cultivo_id: cultivo.id,
@@ -247,15 +255,32 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado }) {
       fecha_aplicacion: fecha,
       conclusiones: conclusiones.trim() || null,
       resultado,
-      origen: 'app',
-      creado_por: perfil.id,
+    };
+    const filasDb = id => filas.map((p, i) => ({ tratamiento_id: id, orden: i, producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad }));
+
+    if (editando) {
+      const { error: u1 } = await sb.from('tratamientos').update(datos).eq('id', inicial.id);
+      if (u1) { setError('No se pudo guardar: ' + u1.message); setGuardando(false); return; }
+      // primero se insertan los nuevos productos y solo después se borran los antiguos
+      const { error: u2 } = await sb.from('tratamiento_productos').insert(filasDb(inicial.id));
+      if (u2) { setError('No se pudieron guardar los productos: ' + u2.message); setGuardando(false); return; }
+      const viejos = (inicial.productos || []).map(p => p.id);
+      if (viejos.length) {
+        const { error: u3 } = await sb.from('tratamiento_productos').delete().in('id', viejos);
+        if (u3) { setError('Guardado, pero no se pudieron quitar los productos antiguos: ' + u3.message); setGuardando(false); return; }
+      }
+      setGuardando(false);
+      onGuardado();
+      return;
+    }
+
+    const { data: t, error: e1 } = await sb.from('tratamientos').insert({
+      ...datos, origen: 'app', creado_por: perfil.id,
     }).select('id').single();
 
     if (e1) { setError('No se pudo guardar: ' + e1.message); setGuardando(false); return; }
 
-    const { error: e2 } = await sb.from('tratamiento_productos').insert(
-      filas.map((p, i) => ({ tratamiento_id: t.id, orden: i, producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad }))
-    );
+    const { error: e2 } = await sb.from('tratamiento_productos').insert(filasDb(t.id));
     if (e2) {
       await sb.from('tratamientos').delete().eq('id', t.id); // deshacer para no dejar un tratamiento sin productos
       setError('No se pudieron guardar los productos: ' + e2.message);
@@ -291,7 +316,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado }) {
         </div>
         <div style={{ flex: '1 1 180px' }}>
           <Campo label="Fecha de creación">
-            <div style={{ ...inp, background: '#f8f8f6', color: '#888' }}>{fmtFecha(hoy())} (automática)</div>
+            <div style={{ ...inp, background: '#f8f8f6', color: '#888' }}>{fmtFecha(inicial ? inicial.creado_en : hoy())} (automática)</div>
           </Campo>
         </div>
       </div>
@@ -357,16 +382,23 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado }) {
           placeholder="Resultado del tratamiento, reacciones observadas…" style={{ ...inp, resize: 'vertical' }} />
       </Campo>
 
-      <button type="button" onClick={guardar} disabled={guardando}
-        style={{ width: '100%', background: VERDE, color: '#fff', border: 'none', borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer', opacity: guardando ? 0.6 : 1, marginTop: 6, marginBottom: 40 }}>
-        {guardando ? 'Guardando…' : 'Guardar tratamiento'}
-      </button>
+      <div style={{ display: 'flex', gap: 10, marginTop: 6, marginBottom: 40 }}>
+        {editando && (
+          <button type="button" onClick={onCancelar}
+            style={{ flex: 1, background: '#f0f0ec', color: '#888', border: '0.5px solid #ddd', borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer' }}>Cancelar</button>
+        )}
+        <button type="button" onClick={guardar} disabled={guardando}
+          style={{ flex: 2, background: VERDE, color: '#fff', border: 'none', borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer', opacity: guardando ? 0.6 : 1 }}>
+          {guardando ? 'Guardando…' : editando ? 'Guardar cambios' : 'Guardar tratamiento'}
+        </button>
+      </div>
     </div>
   );
 }
 
 // ── Tarjeta de un tratamiento (en Consultar) ─────────────
-function TarjetaTratamiento({ sb, t, perfil, onActualizado, onEliminado, onToast }) {
+function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, onEditado, onActualizado, onEliminado, onToast }) {
+  const [editandoTodo, setEditandoTodo] = useState(false);
   const [editando, setEditando] = useState(false);
   const [concl, setConcl] = useState(t.conclusiones || '');
   const [res, setRes] = useState(t.resultado || 'pendiente');
@@ -440,9 +472,20 @@ function TarjetaTratamiento({ sb, t, perfil, onActualizado, onEliminado, onToast
             <button type="button" onClick={() => setEditando(true)} style={{ background: '#f0f0ec', border: '0.5px solid #ddd', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#555', cursor: 'pointer' }}>
               {t.conclusiones ? 'Editar conclusiones' : '+ Añadir conclusiones'}
             </button>
+            <button type="button" onClick={() => setEditandoTodo(true)} style={{ background: '#e8f5e9', border: '0.5px solid #b5d9b6', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#2e7d32', cursor: 'pointer' }}>✏️ Editar tratamiento</button>
             {puedeEliminar && (
               <button type="button" onClick={eliminar} style={{ background: '#fdecea', border: 'none', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#c0392b', cursor: 'pointer', marginLeft: 'auto' }}>Eliminar</button>
             )}
+          </div>
+        </div>
+      )}
+      {editandoTodo && (
+        <div style={{ position: 'fixed', inset: 0, background: '#f5faf5', zIndex: 200, overflowY: 'auto' }}>
+          <div style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
+            <div style={{ fontSize: 17, fontWeight: 700, color: '#1a1a1a', marginBottom: 14 }}>✏️ Editar tratamiento</div>
+            <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} inicial={t}
+              onCancelar={() => setEditandoTodo(false)}
+              onGuardado={() => { setEditandoTodo(false); onEditado(); onToast('✓ Tratamiento actualizado'); }} />
           </div>
         </div>
       )}
@@ -451,7 +494,8 @@ function TarjetaTratamiento({ sb, t, perfil, onActualizado, onEliminado, onToast
 }
 
 // ── Consultar con filtros ────────────────────────────────
-function Consultar({ sb, perfil, cat, onToast }) {
+function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
+  const [recarga, setRecarga] = useState(0);
   const [fCliente, setFCliente] = useState(null);
   const [fCultivo, setFCultivo] = useState(null);
   const [fPlaga, setFPlaga] = useState(null);
@@ -479,7 +523,7 @@ function Consultar({ sb, perfil, cat, onToast }) {
       if (error) setError(error.message); else setFilas(data || []);
       setCargando(false);
     });
-  }, [fCliente, fCultivo, fPlaga, desde, hasta]);
+  }, [fCliente, fCultivo, fPlaga, desde, hasta, recarga]);
 
   const hayFiltros = fCliente || fCultivo || fPlaga || desde || hasta;
 
@@ -526,7 +570,8 @@ function Consultar({ sb, perfil, cat, onToast }) {
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 40 }}>
             {filas.map(t => (
-              <TarjetaTratamiento key={t.id} sb={sb} t={t} perfil={perfil} onToast={onToast}
+              <TarjetaTratamiento key={t.id} sb={sb} t={t} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} onToast={onToast}
+                onEditado={() => setRecarga(n => n + 1)}
                 onActualizado={(id, cambios) => setFilas(fs => fs.map(f => (f.id === id ? { ...f, ...cambios } : f)))}
                 onEliminado={id => setFilas(fs => fs.filter(f => f.id !== id))} />
             ))}
@@ -605,7 +650,7 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
         ) : tab === 'nuevo' ? (
           <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} onGuardado={() => showToast('✓ Tratamiento guardado')} />
         ) : (
-          <Consultar sb={sb} perfil={perfil} cat={cat} onToast={showToast} />
+          <Consultar sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} onToast={showToast} />
         )}
       </div>
 
