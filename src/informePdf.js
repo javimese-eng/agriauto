@@ -2,7 +2,7 @@
 // Recibe un objeto normalizado:
 // { id, fecha_aplicacion:'YYYY-MM-DD', cliente:{codigo,nombre}, finca:{nombre,poblacion}|null,
 //   tecnico, cultivo, variedad|null, plagas:[txt], objetivos:[txt],
-//   productos:[{producto,dosis,unidad}], conclusiones, resultado }
+//   productos:[{producto,dosis,unidad,materia_activa}], conclusiones, resultado }
 
 const C = {
   verde: [58, 158, 63],
@@ -34,8 +34,12 @@ function fmtFecha(iso) {
 function fmtDosis(n) {
   return String(Number(n)).replace('.', ',');
 }
+const UNIDADES_TXT = {
+  'Kg-Lt/1000': 'Kg-Lt / 1000', 'Kg-Lt/Ha': 'Kg-Lt / Hectárea',
+  'L/cuba': 'L por cuba', 'kg/cuba': 'kg por cuba', 'g/cuba': 'g por cuba', 'cc/cuba': 'cc por cuba',
+};
 function unidadLegible(u) {
-  return u === 'Kg-Lt/Ha' ? 'Kg-Lt / Hectárea' : u === 'Kg-Lt/1000' ? 'Kg-Lt / 1000' : u;
+  return UNIDADES_TXT[u] || u;
 }
 function slug(s) {
   return (s || '')
@@ -204,24 +208,33 @@ export async function construirPdf(inf, logo) {
 
   // ── Tabla de productos ──
   seccion('Programa de aplicación');
-  const cols = { n: M, prod: M + 12, dosis: M + 12 + 96 + 28, uni: M + 12 + 96 + 28 + 4 };
-  const wProd = 92;
+  const cols = { n: M, prod: M + 10, ma: M + 68, dosis: M + 146, uni: M + 150 };
+  const wProd = 55, wMa = 62;
 
   function cabeceraTabla() {
     relleno(C.verde); doc.roundedRect(M, y, CW, 8, 1.2, 1.2, 'F');
     doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(255, 255, 255);
     doc.text('Nº', cols.n + 4, y + 5.3);
     doc.text('PRODUCTO', cols.prod, y + 5.3);
+    doc.text('MATERIA ACTIVA', cols.ma, y + 5.3);
     doc.text('DOSIS', cols.dosis, y + 5.3, { align: 'right' });
     doc.text('UNIDAD', cols.uni, y + 5.3);
     y += 8;
+  }
+  const porCuba = inf.productos.some(p => (p.unidad || '').endsWith('/cuba'));
+  if (porCuba && inf.caldo_litros) {
+    // misma línea que el título de la sección, alineado a la derecha
+    doc.setFont('helvetica', 'italic'); doc.setFontSize(8.5); color(C.gris);
+    doc.text(`Dosis por cuba de ${inf.caldo_litros} L de caldo`, M + CW, y - 6, { align: 'right' });
   }
   cabeceraTabla();
 
   inf.productos.forEach((p, i) => {
     doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
     const lineas = doc.splitTextToSize(p.producto, wProd).slice(0, 3);
-    const rowH = Math.max(9, 4 + lineas.length * 4.6);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5);
+    const lma = p.materia_activa ? doc.splitTextToSize(p.materia_activa, wMa).slice(0, 4) : [];
+    const rowH = Math.max(9, 4 + lineas.length * 4.6, 4.4 + lma.length * 3.4);
     if (y + rowH > LIMITE) { nuevaPagina(); cabeceraTabla(); }
     if (i % 2 === 0) { relleno(C.cebra); doc.rect(M, y, CW, rowH, 'F'); }
     const base = y + rowH / 2 + 1.3 - ((lineas.length - 1) * 4.6) / 2;
@@ -229,6 +242,10 @@ export async function construirPdf(inf, logo) {
     doc.text(String(i + 1), cols.n + 4, y + rowH / 2 + 1.3);
     color(C.tinta); doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
     lineas.forEach((l, k) => doc.text(l, cols.prod, base + k * 4.6));
+    color(C.gris); doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5);
+    const baseMa = y + rowH / 2 + 1 - ((lma.length - 1) * 3.4) / 2;
+    lma.forEach((l, k) => doc.text(l, cols.ma, baseMa + k * 3.4));
+    color(C.tinta); doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.text(fmtDosis(p.dosis), cols.dosis, y + rowH / 2 + 1.5, { align: 'right' });
     color(C.gris); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
