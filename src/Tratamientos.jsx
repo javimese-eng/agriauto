@@ -24,13 +24,13 @@ const CONF_NUEVO = {
 
 const SELECT_TRATAMIENTO = `
   id, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
-  cliente_id, tecnico_id, cultivo_id, variedad_id, objetivo_id,
+  cliente_id, tecnico_id, cultivo_id, variedad_id,
   cliente:clientes(codigo, nombre),
   tecnico:tecnicos(nombre),
   cultivo:cultivos(nombre),
   variedad:variedades(nombre),
   plagas_rel:tratamiento_plagas(id, plaga_id, plaga:plagas(nombre)),
-  objetivo:objetivos(nombre),
+  objetivos_rel:tratamiento_objetivos(id, objetivo_id, objetivo:objetivos(nombre)),
   productos:tratamiento_productos(id, producto, dosis, unidad, orden)
 `;
 
@@ -247,7 +247,12 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
   });
   const plagasElegidas = plagasSel.filter(Boolean);
   const setPlagaEn = (i, v) => setPlagasSel(ps => ps.map((x, j) => (j === i ? v : x)));
-  const [objetivo, setObjetivo] = useState(() => buscar(cat.objetivos, inicial?.objetivo_id));
+  const [objetivosSel, setObjetivosSel] = useState(() => {
+    const os = (inicial?.objetivos_rel || []).map(r => buscar(cat.objetivos, r.objetivo_id)).filter(Boolean);
+    return os.length ? os : [null];
+  });
+  const objetivosElegidos = objetivosSel.filter(Boolean);
+  const setObjetivoEn = (i, v) => setObjetivosSel(os => os.map((x, j) => (j === i ? v : x)));
   const [productos, setProductos] = useState(() => {
     if (!inicial) return filasVacias();
     const ps = [...(inicial.productos || [])].sort((a, b) => a.orden - b.orden)
@@ -268,7 +273,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
     if (!fecha) return 'Indica la fecha de aplicación.';
     if (!tecnico) return 'Selecciona el técnico.';
     if (!cultivo) return 'Selecciona el cultivo.';
-    if (plagasElegidas.length === 0 && !objetivo) return 'Indica la plaga/enfermedad o el objetivo del tratamiento (al menos uno).';
+    if (plagasElegidas.length === 0 && objetivosElegidos.length === 0) return 'Indica la plaga/enfermedad o el objetivo del tratamiento (al menos uno).';
     const rellenas = productos.filter(p => p.producto.trim() || String(p.dosis).trim());
     if (rellenas.length === 0) return 'Añade al menos un producto con su dosis.';
     for (const p of rellenas) {
@@ -279,7 +284,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
   }
 
   function reiniciar() {
-    setCliente(null); setFecha(hoy()); setCultivo(null); setVariedad(null); setPlagasSel([null]); setObjetivo(null);
+    setCliente(null); setFecha(hoy()); setCultivo(null); setVariedad(null); setPlagasSel([null]); setObjetivosSel([null]);
     setProductos(filasVacias()); setConclusiones(''); setResultado('pendiente'); setError('');
   }
 
@@ -294,13 +299,14 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       tecnico_id: tecnico.id,
       cultivo_id: cultivo.id,
       variedad_id: variedad ? variedad.id : null,
-      objetivo_id: objetivo ? objetivo.id : null,
       fecha_aplicacion: fecha,
       conclusiones: conclusiones.trim() || null,
       resultado,
     };
     const idsPlagas = [...new Set(plagasElegidas.map(x => x.id))];
     const filasPlagas = id => idsPlagas.map(pid => ({ tratamiento_id: id, plaga_id: pid }));
+    const idsObjetivos = [...new Set(objetivosElegidos.map(x => x.id))];
+    const filasObjetivos = id => idsObjetivos.map(oid => ({ tratamiento_id: id, objetivo_id: oid }));
     const filasDb = id => filas.map((p, i) => ({ tratamiento_id: id, orden: i, producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad }));
 
     if (editando) {
@@ -319,6 +325,17 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       if (quitar.length) {
         const { error: pq } = await sb.from('tratamiento_plagas').delete().in('id', quitar);
         if (pq) { setError('No se pudieron actualizar las plagas: ' + pq.message); setGuardando(false); return; }
+      }
+      const actualesO = inicial.objetivos_rel || [];
+      const quitarO = actualesO.filter(r => !idsObjetivos.includes(r.objetivo_id)).map(r => r.id);
+      const anadirO = idsObjetivos.filter(oid => !actualesO.some(r => r.objetivo_id === oid));
+      if (anadirO.length) {
+        const { error: oa } = await sb.from('tratamiento_objetivos').insert(anadirO.map(oid => ({ tratamiento_id: inicial.id, objetivo_id: oid })));
+        if (oa) { setError('No se pudieron guardar los objetivos: ' + oa.message); setGuardando(false); return; }
+      }
+      if (quitarO.length) {
+        const { error: oq } = await sb.from('tratamiento_objetivos').delete().in('id', quitarO);
+        if (oq) { setError('No se pudieron actualizar los objetivos: ' + oq.message); setGuardando(false); return; }
       }
       const viejos = (inicial.productos || []).map(p => p.id);
       if (viejos.length) {
@@ -349,6 +366,16 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       if (e3) {
         await sb.from('tratamientos').delete().eq('id', t.id);
         setError('No se pudieron guardar las plagas: ' + e3.message);
+        setGuardando(false);
+        return;
+      }
+    }
+
+    if (idsObjetivos.length) {
+      const { error: e4 } = await sb.from('tratamiento_objetivos').insert(filasObjetivos(t.id));
+      if (e4) {
+        await sb.from('tratamientos').delete().eq('id', t.id);
+        setError('No se pudieron guardar los objetivos: ' + e4.message);
         setGuardando(false);
         return;
       }
@@ -435,9 +462,26 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
           </button>
         </Campo>
         <Campo label="Objetivo del tratamiento">
-          <CatalogSelect items={cat.objetivos} value={objetivo} onChange={setObjetivo}
-            onNuevo={texto => abrirNuevo('objetivo', texto, setObjetivo)}
-            placeholder="Ej: estimular enraizamiento…" getLabel={o => o.nombre} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {objetivosSel.map((ob, i) => (
+              <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <CatalogSelect items={cat.objetivos.filter(x => !objetivosSel.some((y, j) => y && y.id === x.id && j !== i))}
+                    value={ob} onChange={v => setObjetivoEn(i, v)}
+                    onNuevo={texto => abrirNuevo('objetivo', texto, v => setObjetivoEn(i, v))}
+                    placeholder={i === 0 ? 'Ej: estimular enraizamiento…' : 'Otro objetivo…'} getLabel={x => x.nombre} />
+                </div>
+                {objetivosSel.length > 1 && (
+                  <button type="button" onClick={() => setObjetivosSel(os => os.filter((_, j) => j !== i))}
+                    style={{ background: '#fdecea', border: 'none', borderRadius: 8, width: 36, height: 42, cursor: 'pointer', color: '#c0392b', fontSize: 14, flexShrink: 0 }}>✕</button>
+                )}
+              </div>
+            ))}
+          </div>
+          <button type="button" onClick={() => setObjetivosSel(os => [...os, null])}
+            style={{ marginTop: 8, background: '#e8f5e9', border: '0.5px solid #b5d9b6', color: '#2e7d32', borderRadius: 9, padding: '7px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+            + Añadir otro objetivo
+          </button>
         </Campo>
       </div>
 
@@ -537,7 +581,9 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, onEditado, onActua
         {(t.plagas_rel || []).map(r => (
           <span key={r.id} style={{ fontSize: 11, fontWeight: 600, background: '#fdecea', color: '#c0392b', padding: '3px 9px', borderRadius: 20 }}>🐛 {r.plaga?.nombre}</span>
         ))}
-        {t.objetivo && <span style={{ fontSize: 11, fontWeight: 600, background: '#eef3fb', color: '#2c5aa0', padding: '3px 9px', borderRadius: 20 }}>🎯 {t.objetivo.nombre}</span>}
+        {(t.objetivos_rel || []).map(r => (
+          <span key={r.id} style={{ fontSize: 11, fontWeight: 600, background: '#eef3fb', color: '#2c5aa0', padding: '3px 9px', borderRadius: 20 }}>🎯 {r.objetivo?.nombre}</span>
+        ))}
         <span style={{ fontSize: 11, fontWeight: 600, background: r.bg, color: r.color, padding: '3px 9px', borderRadius: 20 }}>{r.label}</span>
       </div>
 
