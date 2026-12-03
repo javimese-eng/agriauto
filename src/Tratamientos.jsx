@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { generarInformePdf } from './informePdf.js';
 
 // ── Constantes ───────────────────────────────────────────
 const VERDE = '#3a9e3f';
@@ -27,7 +28,7 @@ const CONF_NUEVO = {
 };
 
 const SELECT_TRATAMIENTO = `
-  id, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
+  id, anio, num_informe, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
   cliente_id, tecnico_id, cultivo_id, variedad_id, finca_id,
   cliente:clientes(codigo, nombre),
   tecnico:tecnicos(nombre),
@@ -65,6 +66,24 @@ function numero(s) {
 }
 function fmtDosis(n) {
   return String(Number(n)).replace('.', ',');
+}
+// Convierte un tratamiento leído de la base de datos al formato del informe PDF
+function aInforme(t) {
+  return {
+    id: t.id,
+    referencia: t.anio ? `T${t.anio}${t.num_informe}` : null,
+    fecha_aplicacion: t.fecha_aplicacion,
+    cliente: t.cliente,
+    finca: t.finca || null,
+    tecnico: t.tecnico?.nombre || '',
+    cultivo: t.cultivo?.nombre || '',
+    variedad: t.variedad?.nombre || null,
+    plagas: (t.plagas_rel || []).map(r => r.plaga?.nombre).filter(Boolean),
+    objetivos: (t.objetivos_rel || []).map(r => r.objetivo?.nombre).filter(Boolean),
+    productos: [...(t.productos || [])].sort((a, b) => a.orden - b.orden),
+    conclusiones: t.conclusiones,
+    resultado: t.resultado,
+  };
 }
 function ordenarPorNombre(arr) {
   return [...arr].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
@@ -297,7 +316,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
     setProductos(filasVacias()); setConclusiones(''); setResultado('pendiente'); setError('');
   }
 
-  async function guardar() {
+  async function guardar(conPdf = false) {
     const err = validar();
     if (err) { setError(err); if (!editando) window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     setGuardando(true); setError('');
@@ -315,6 +334,26 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
     };
     const idsPlagas = [...new Set(plagasElegidas.map(x => x.id))];
     const filasPlagas = id => idsPlagas.map(pid => ({ tratamiento_id: id, plaga_id: pid }));
+    const informeDe = (id, referencia) => ({
+      id,
+      referencia,
+      fecha_aplicacion: fecha,
+      cliente: { codigo: cliente.codigo, nombre: cliente.nombre },
+      finca: finca ? { nombre: finca.nombre, poblacion: finca.poblacion } : null,
+      tecnico: tecnico.nombre,
+      cultivo: cultivo.nombre,
+      variedad: variedad ? variedad.nombre : null,
+      plagas: plagasElegidas.map(x => x.nombre),
+      objetivos: objetivosElegidos.map(x => x.nombre),
+      productos: filas.map(p => ({ producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad })),
+      conclusiones: conclusiones.trim(),
+      resultado,
+    });
+    const intentaPdf = async (id, referencia) => {
+      if (!conPdf) return null;
+      try { await generarInformePdf(informeDe(id, referencia)); return null; }
+      catch (e) { return 'Guardado, pero no se pudo generar el PDF: ' + (e.message || e); }
+    };
     const idsObjetivos = [...new Set(objetivosElegidos.map(x => x.id))];
     const filasObjetivos = id => idsObjetivos.map(oid => ({ tratamiento_id: id, objetivo_id: oid }));
     const filasDb = id => filas.map((p, i) => ({ tratamiento_id: id, orden: i, producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad }));
@@ -352,14 +391,15 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
         const { error: u3 } = await sb.from('tratamiento_productos').delete().in('id', viejos);
         if (u3) { setError('Guardado, pero no se pudieron quitar los productos antiguos: ' + u3.message); setGuardando(false); return; }
       }
+      const avisoPdf = await intentaPdf(inicial.id, inicial.anio ? `T${inicial.anio}${inicial.num_informe}` : null);
       setGuardando(false);
-      onGuardado();
+      onGuardado(avisoPdf);
       return;
     }
 
     const { data: t, error: e1 } = await sb.from('tratamientos').insert({
       ...datos, origen: 'app', creado_por: perfil.id,
-    }).select('id').single();
+    }).select('id, anio, num_informe').single();
 
     if (e1) { setError('No se pudo guardar: ' + e1.message); setGuardando(false); return; }
 
@@ -391,9 +431,10 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
       }
     }
 
+    const avisoPdf = await intentaPdf(t.id, t.anio ? `T${t.anio}${t.num_informe}` : null);
     setGuardando(false);
     reiniciar();
-    onGuardado();
+    onGuardado(avisoPdf);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -552,14 +593,18 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
           placeholder="Resultado del tratamiento, reacciones observadas…" style={{ ...inp, resize: 'vertical' }} />
       </Campo>
 
-      <div style={{ display: 'flex', gap: 10, marginTop: 6, marginBottom: 40 }}>
+      <div style={{ display: 'flex', gap: 10, marginTop: 6, marginBottom: 40, flexWrap: 'wrap' }}>
         {editando && (
           <button type="button" onClick={onCancelar}
-            style={{ flex: 1, background: '#f0f0ec', color: '#888', border: '0.5px solid #ddd', borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer' }}>Cancelar</button>
+            style={{ flex: '1 1 100px', background: '#f0f0ec', color: '#888', border: '0.5px solid #ddd', borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer' }}>Cancelar</button>
         )}
-        <button type="button" onClick={guardar} disabled={guardando}
-          style={{ flex: 2, background: VERDE, color: '#fff', border: 'none', borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer', opacity: guardando ? 0.6 : 1 }}>
-          {guardando ? 'Guardando…' : editando ? 'Guardar cambios' : 'Guardar tratamiento'}
+        <button type="button" onClick={() => guardar(false)} disabled={guardando}
+          style={{ flex: '1 1 150px', background: '#fff', color: VERDE, border: `1.5px solid ${VERDE}`, borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer', opacity: guardando ? 0.6 : 1 }}>
+          {guardando ? 'Guardando…' : editando ? 'Guardar cambios' : 'Guardar'}
+        </button>
+        <button type="button" onClick={() => guardar(true)} disabled={guardando}
+          style={{ flex: '2 1 200px', background: VERDE, color: '#fff', border: 'none', borderRadius: 11, padding: '14px', fontSize: 15, fontWeight: 700, cursor: 'pointer', opacity: guardando ? 0.6 : 1 }}>
+          {guardando ? 'Guardando…' : '📄 Guardar y generar informe PDF'}
         </button>
       </div>
     </div>
@@ -569,6 +614,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGua
 // ── Tarjeta de un tratamiento (en Consultar) ─────────────
 function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, abrirEditarFinca, onEditado, onActualizado, onEliminado, onToast }) {
   const [editandoTodo, setEditandoTodo] = useState(false);
+  const [generando, setGenerando] = useState(false);
   const [editando, setEditando] = useState(false);
   const [concl, setConcl] = useState(t.conclusiones || '');
   const [res, setRes] = useState(t.resultado || 'pendiente');
@@ -605,7 +651,10 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, abrirEditarFinca, 
           <div style={{ fontSize: 15, fontWeight: 700, color: '#1a1a1a' }}>{t.cliente?.nombre}</div>
           <div style={{ fontSize: 11, color: '#aaa' }}>{t.cliente?.codigo ? `Nº ${t.cliente.codigo} · ` : ''}{t.tecnico?.nombre}</div>
         </div>
-        <div style={{ fontFamily: 'DM Mono, monospace', fontSize: 12, color: '#888', whiteSpace: 'nowrap' }}>{fmtFecha(t.fecha_aplicacion)}</div>
+        <div style={{ textAlign: 'right' }}>
+          <div style={{ fontFamily: 'DM Mono, monospace', fontSize: 12, color: '#888', whiteSpace: 'nowrap' }}>{fmtFecha(t.fecha_aplicacion)}</div>
+          {t.anio && <div style={{ fontFamily: 'DM Mono, monospace', fontSize: 11, color: VERDE, fontWeight: 600 }}>T{t.anio}{t.num_informe}</div>}
+        </div>
       </div>
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
@@ -643,10 +692,16 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, abrirEditarFinca, 
       ) : (
         <div style={{ marginTop: 10 }}>
           {t.conclusiones && <div style={{ fontSize: 13, color: '#444', background: '#f8f8f6', borderRadius: 8, padding: '8px 10px', marginBottom: 8, whiteSpace: 'pre-wrap' }}>{t.conclusiones}</div>}
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" onClick={() => setEditando(true)} style={{ background: '#f0f0ec', border: '0.5px solid #ddd', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#555', cursor: 'pointer' }}>
               {t.conclusiones ? 'Editar conclusiones' : '+ Añadir conclusiones'}
             </button>
+            <button type="button" disabled={generando} onClick={async () => {
+              setGenerando(true);
+              try { await generarInformePdf(aInforme(t)); }
+              catch (e) { onToast('No se pudo generar el PDF: ' + (e.message || e)); }
+              setGenerando(false);
+            }} style={{ background: VERDE, border: 'none', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#fff', cursor: 'pointer', opacity: generando ? 0.6 : 1 }}>{generando ? 'Generando…' : '📄 Informe PDF'}</button>
             <button type="button" onClick={() => setEditandoTodo(true)} style={{ background: '#e8f5e9', border: '0.5px solid #b5d9b6', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#2e7d32', cursor: 'pointer' }}>✏️ Editar tratamiento</button>
             {puedeEliminar && (
               <button type="button" onClick={eliminar} style={{ background: '#fdecea', border: 'none', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 600, color: '#c0392b', cursor: 'pointer', marginLeft: 'auto' }}>Eliminar</button>
@@ -660,7 +715,7 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, abrirEditarFinca, 
             <div style={{ fontSize: 17, fontWeight: 700, color: '#1a1a1a', marginBottom: 14 }}>✏️ Editar tratamiento</div>
             <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} abrirEditarFinca={abrirEditarFinca} inicial={t}
               onCancelar={() => setEditandoTodo(false)}
-              onGuardado={() => { setEditandoTodo(false); onEditado(); onToast('✓ Tratamiento actualizado'); }} />
+              onGuardado={aviso => { setEditandoTodo(false); onEditado(); onToast(aviso || '✓ Tratamiento actualizado'); }} />
           </div>
         </div>
       )}
@@ -841,7 +896,7 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
         ) : !cat ? (
           <div style={{ textAlign: 'center', padding: 50, color: '#bbb', fontSize: 13 }}>Cargando…</div>
         ) : tab === 'nuevo' ? (
-          <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} abrirEditarFinca={abrirEditarFinca} onGuardado={() => showToast('✓ Tratamiento guardado')} />
+          <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} abrirEditarFinca={abrirEditarFinca} onGuardado={aviso => showToast(aviso || '✓ Tratamiento guardado')} />
         ) : (
           <Consultar sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} abrirEditarFinca={abrirEditarFinca} onToast={showToast} />
         )}
