@@ -17,6 +17,10 @@ const CONF_NUEVO = {
   ]},
   tecnico:  { titulo: 'Nuevo técnico',               tabla: 'tecnicos',  campos: [{ key: 'nombre', label: 'Nombre', requerido: true }] },
   cultivo:  { titulo: 'Nuevo cultivo',               tabla: 'cultivos',  campos: [{ key: 'nombre', label: 'Cultivo', requerido: true }] },
+  finca:    { titulo: 'Nueva finca', tabla: 'fincas', campos: [
+    { key: 'nombre', label: 'Nombre de la finca', requerido: true },
+    { key: 'poblacion', label: 'Población', requerido: true },
+  ]},
   variedad: { titulo: 'Nueva variedad', tabla: 'variedades', campos: [{ key: 'nombre', label: 'Variedad', requerido: true }] },
   plaga:    { titulo: 'Nueva plaga / enfermedad',    tabla: 'plagas',    campos: [{ key: 'nombre', label: 'Plaga o enfermedad', requerido: true }] },
   objetivo: { titulo: 'Nuevo objetivo del tratamiento', tabla: 'objetivos', campos: [{ key: 'nombre', label: 'Objetivo', requerido: true }] },
@@ -24,11 +28,12 @@ const CONF_NUEVO = {
 
 const SELECT_TRATAMIENTO = `
   id, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
-  cliente_id, tecnico_id, cultivo_id, variedad_id,
+  cliente_id, tecnico_id, cultivo_id, variedad_id, finca_id,
   cliente:clientes(codigo, nombre),
   tecnico:tecnicos(nombre),
   cultivo:cultivos(nombre),
   variedad:variedades(nombre),
+  finca:fincas(nombre, poblacion),
   plagas_rel:tratamiento_plagas(id, plaga_id, plaga:plagas(nombre)),
   objetivos_rel:tratamiento_objetivos(id, objetivo_id, objetivo:objetivos(nombre)),
   productos:tratamiento_productos(id, producto, dosis, unidad, orden)
@@ -194,7 +199,7 @@ function ProductoInput({ productos, value, onChange, placeholder }) {
   );
 }
 
-function NuevoModal({ titulo, campos, inicial, onGuardar, onCerrar }) {
+function NuevoModal({ titulo, campos, inicial, aviso, onGuardar, onCerrar }) {
   const [vals, setVals] = useState(inicial || {});
   const [error, setError] = useState('');
   const [guardando, setGuardando] = useState(false);
@@ -217,10 +222,13 @@ function NuevoModal({ titulo, campos, inicial, onGuardar, onCerrar }) {
           {campos.map((c, i) => (
             <Campo key={c.key} label={c.label} requerido={c.requerido}>
               <input autoFocus={i === campos.length - 1 || i === 0} autoComplete="off" value={vals[c.key] || ''} placeholder={c.placeholder || ''}
+                list={c.list ? `lista-${c.key}` : undefined}
                 onChange={e => setVals(v => ({ ...v, [c.key]: e.target.value }))}
                 onKeyDown={e => { if (e.key === 'Enter') guardar(); }} style={inp} />
+              {c.list && <datalist id={`lista-${c.key}`}>{c.list.map(x => <option key={x} value={x} />)}</datalist>}
             </Campo>
           ))}
+          {aviso && <div style={{ fontSize: 12, color: '#8a6d1d', background: '#fff8e1', borderRadius: 8, padding: '8px 10px', marginBottom: 10 }}>{aviso}</div>}
           {error && <div style={{ fontSize: 12, color: '#c0392b', marginBottom: 10 }}>{error}</div>}
         </div>
         <div style={{ display: 'flex', gap: 8, padding: '0 18px 18px' }}>
@@ -233,10 +241,11 @@ function NuevoModal({ titulo, campos, inicial, onGuardar, onCerrar }) {
 }
 
 // ── Formulario: Subir tratamiento ────────────────────────
-function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, onCancelar }) {
+function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onGuardado, inicial, onCancelar }) {
   const editando = !!inicial;
   const buscar = (lista, id) => (id ? lista.find(x => x.id === id) || null : null);
   const [cliente, setCliente] = useState(() => buscar(cat.clientes, inicial?.cliente_id));
+  const [finca, setFinca] = useState(() => buscar(cat.fincas, inicial?.finca_id));
   const [fecha, setFecha] = useState(inicial ? inicial.fecha_aplicacion : hoy());
   const [tecnico, setTecnico] = useState(() => buscar(cat.tecnicos, inicial?.tecnico_id));
   const [cultivo, setCultivo] = useState(() => buscar(cat.cultivos, inicial?.cultivo_id));
@@ -284,7 +293,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
   }
 
   function reiniciar() {
-    setCliente(null); setFecha(hoy()); setCultivo(null); setVariedad(null); setPlagasSel([null]); setObjetivosSel([null]);
+    setCliente(null); setFinca(null); setFecha(hoy()); setCultivo(null); setVariedad(null); setPlagasSel([null]); setObjetivosSel([null]);
     setProductos(filasVacias()); setConclusiones(''); setResultado('pendiente'); setError('');
   }
 
@@ -299,6 +308,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       tecnico_id: tecnico.id,
       cultivo_id: cultivo.id,
       variedad_id: variedad ? variedad.id : null,
+      finca_id: finca ? finca.id : null,
       fecha_aplicacion: fecha,
       conclusiones: conclusiones.trim() || null,
       resultado,
@@ -394,11 +404,33 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       )}
 
       <Campo label="Cliente" requerido hint="Escribe el nombre o el número de cliente">
-        <CatalogSelect items={cat.clientes} value={cliente} onChange={setCliente}
+        <CatalogSelect items={cat.clientes} value={cliente}
+          onChange={c => { setCliente(c); if (finca && (!c || finca.cliente_id !== c.id)) setFinca(null); }}
           onNuevo={texto => abrirNuevo('cliente', texto, setCliente)}
           placeholder="Buscar cliente…"
           getLabel={c => c.nombre} getSub={c => (c.codigo ? `Nº ${c.codigo}` : '')}
           buscar={c => `${c.codigo || ''} ${c.nombre}`} />
+      </Campo>
+
+      <Campo label="Finca y población" hint="Opcional. Solo salen las fincas de este cliente; si es nueva, créala con «+ Nuevo».">
+        {cliente ? (
+          <>
+            <CatalogSelect key={cliente.id} items={cat.fincas.filter(f => f.cliente_id === cliente.id)} value={finca} onChange={setFinca}
+              onNuevo={texto => abrirNuevo('finca', texto, setFinca, {
+                cliente_id: cliente.id, cliente_nombre: cliente.nombre,
+                poblaciones: [...new Set(cat.fincas.map(f => f.poblacion).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es')),
+              })}
+              placeholder="Seleccionar finca…" getLabel={f => f.nombre} getSub={f => f.poblacion} buscar={f => `${f.nombre} ${f.poblacion}`} />
+            {finca && (
+              <button type="button" onClick={() => abrirEditarFinca(finca, setFinca)}
+                style={{ marginTop: 6, background: 'none', border: 'none', color: '#2e7d32', fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: 0 }}>
+                ✏️ Corregir nombre o población de esta finca
+              </button>
+            )}
+          </>
+        ) : (
+          <div style={{ ...inp, background: '#f8f8f6', color: '#bbb' }}>Primero elige el cliente</div>
+        )}
       </Campo>
 
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
@@ -535,7 +567,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
 }
 
 // ── Tarjeta de un tratamiento (en Consultar) ─────────────
-function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, onEditado, onActualizado, onEliminado, onToast }) {
+function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, abrirEditarFinca, onEditado, onActualizado, onEliminado, onToast }) {
   const [editandoTodo, setEditandoTodo] = useState(false);
   const [editando, setEditando] = useState(false);
   const [concl, setConcl] = useState(t.conclusiones || '');
@@ -577,6 +609,7 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, onEditado, onActua
       </div>
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
+        {t.finca && <span style={{ fontSize: 11, fontWeight: 600, background: '#fff3e0', color: '#b26a00', padding: '3px 9px', borderRadius: 20 }}>📍 {t.finca.nombre} · {t.finca.poblacion}</span>}
         <span style={{ fontSize: 11, fontWeight: 600, background: '#e8f5e9', color: '#2e7d32', padding: '3px 9px', borderRadius: 20 }}>🌱 {t.cultivo?.nombre}{t.variedad ? ` · ${t.variedad.nombre}` : ''}</span>
         {(t.plagas_rel || []).map(r => (
           <span key={r.id} style={{ fontSize: 11, fontWeight: 600, background: '#fdecea', color: '#c0392b', padding: '3px 9px', borderRadius: 20 }}>🐛 {r.plaga?.nombre}</span>
@@ -625,7 +658,7 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, onEditado, onActua
         <div style={{ position: 'fixed', inset: 0, background: '#f5faf5', zIndex: 200, overflowY: 'auto' }}>
           <div style={{ maxWidth: 720, margin: '0 auto', padding: 16 }}>
             <div style={{ fontSize: 17, fontWeight: 700, color: '#1a1a1a', marginBottom: 14 }}>✏️ Editar tratamiento</div>
-            <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} inicial={t}
+            <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} abrirEditarFinca={abrirEditarFinca} inicial={t}
               onCancelar={() => setEditandoTodo(false)}
               onGuardado={() => { setEditandoTodo(false); onEditado(); onToast('✓ Tratamiento actualizado'); }} />
           </div>
@@ -636,7 +669,7 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, onEditado, onActua
 }
 
 // ── Consultar con filtros ────────────────────────────────
-function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
+function Consultar({ sb, perfil, cat, abrirNuevo, abrirEditarFinca, onToast }) {
   const [recarga, setRecarga] = useState(0);
   const [fCliente, setFCliente] = useState(null);
   const [fCultivo, setFCultivo] = useState(null);
@@ -721,7 +754,7 @@ function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 40 }}>
             {filas.map(t => (
-              <TarjetaTratamiento key={t.id} sb={sb} t={t} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} onToast={onToast}
+              <TarjetaTratamiento key={t.id} sb={sb} t={t} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} abrirEditarFinca={abrirEditarFinca} onToast={onToast}
                 onEditado={() => setRecarga(n => n + 1)}
                 onActualizado={(id, cambios) => setFilas(fs => fs.map(f => (f.id === id ? { ...f, ...cambios } : f)))}
                 onEliminado={id => setFilas(fs => fs.filter(f => f.id !== id))} />
@@ -749,11 +782,12 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
       cargarTodos(sb, 'tecnicos', 'nombre'),
       cargarTodos(sb, 'cultivos', 'nombre'),
       cargarTodos(sb, 'variedades', 'nombre'),
+      cargarTodos(sb, 'fincas', 'nombre'),
       cargarTodos(sb, 'plagas', 'nombre'),
       cargarTodos(sb, 'objetivos', 'nombre'),
       cargarTodos(sb, 'catalogo_productos', 'nombre'),
-    ]).then(([clientes, tecnicos, cultivos, variedades, plagas, objetivos, productos]) => {
-      setCat({ clientes, tecnicos, cultivos, variedades, plagas, objetivos, productos });
+    ]).then(([clientes, tecnicos, cultivos, variedades, fincas, plagas, objetivos, productos]) => {
+      setCat({ clientes, tecnicos, cultivos, variedades, fincas, plagas, objetivos, productos });
     }).catch(e => setErrorCarga(e.message || 'Error cargando datos'));
   }, []);
 
@@ -761,10 +795,11 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
     const conf = CONF_NUEVO[tipo];
     const fila = { nombre: vals.nombre.trim() };
     if (tipo === 'variedad') fila.cultivo_id = extra.cultivo_id;
+    if (tipo === 'finca') { fila.cliente_id = extra.cliente_id; fila.poblacion = vals.poblacion.trim(); }
     if (tipo === 'cliente') fila.codigo = (vals.codigo || '').trim() || null;
     const { data, error } = await sb.from(conf.tabla).insert(fila).select().single();
     if (error) {
-      if (error.code === '23505') throw new Error('Ya existe uno con ese nombre o número (en variedades, para ese cultivo). Búscalo en la lista.');
+      if (error.code === '23505') throw new Error('Ya existe uno con ese nombre o número (en variedades, para ese cultivo; en fincas, para ese cliente). Búscalo en la lista.');
       throw error;
     }
     setCat(prev => ({ ...prev, [conf.tabla]: ordenarPorNombre([...prev[conf.tabla], data]) }));
@@ -772,6 +807,10 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
   }
 
   const abrirNuevo = (tipo, texto, aplicar, extra) => setNuevo({ tipo, texto, aplicar, extra });
+  const abrirEditarFinca = (finca, aplicar) => setNuevo({
+    tipo: 'finca', editar: finca, aplicar,
+    extra: { poblaciones: [...new Set(cat.fincas.map(f => f.poblacion).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es')) },
+  });
 
   return (
     <div style={{ minHeight: '100vh', background: '#f5faf5', fontFamily: 'DM Sans, sans-serif' }}>
@@ -802,19 +841,37 @@ export default function Tratamientos({ sb, perfil, onVolver }) {
         ) : !cat ? (
           <div style={{ textAlign: 'center', padding: 50, color: '#bbb', fontSize: 13 }}>Cargando…</div>
         ) : tab === 'nuevo' ? (
-          <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} onGuardado={() => showToast('✓ Tratamiento guardado')} />
+          <NuevoTratamiento sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} abrirEditarFinca={abrirEditarFinca} onGuardado={() => showToast('✓ Tratamiento guardado')} />
         ) : (
-          <Consultar sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} onToast={showToast} />
+          <Consultar sb={sb} perfil={perfil} cat={cat} abrirNuevo={abrirNuevo} abrirEditarFinca={abrirEditarFinca} onToast={showToast} />
         )}
       </div>
 
       {nuevo && (
         <NuevoModal
-          titulo={nuevo.tipo === 'variedad' ? `Nueva variedad de ${nuevo.extra.cultivo_nombre.toLowerCase()}` : CONF_NUEVO[nuevo.tipo].titulo}
-          campos={CONF_NUEVO[nuevo.tipo].campos}
-          inicial={{ nombre: nuevo.texto }}
+          titulo={nuevo.editar ? 'Corregir finca'
+            : nuevo.tipo === 'variedad' ? `Nueva variedad de ${nuevo.extra.cultivo_nombre.toLowerCase()}`
+            : nuevo.tipo === 'finca' ? `Nueva finca de ${nuevo.extra.cliente_nombre}`
+            : CONF_NUEVO[nuevo.tipo].titulo}
+          campos={CONF_NUEVO[nuevo.tipo].campos.map(c => (nuevo.tipo === 'finca' && c.key === 'poblacion' ? { ...c, list: nuevo.extra.poblaciones } : c))}
+          inicial={nuevo.editar ? { nombre: nuevo.editar.nombre, poblacion: nuevo.editar.poblacion } : { nombre: nuevo.texto }}
+          aviso={nuevo.editar ? 'El cambio afecta a todos los tratamientos de esta finca, también a los anteriores.' : null}
           onCerrar={() => setNuevo(null)}
           onGuardar={async vals => {
+            if (nuevo.editar) {
+              const { data, error } = await sb.from('fincas')
+                .update({ nombre: vals.nombre.trim(), poblacion: vals.poblacion.trim() })
+                .eq('id', nuevo.editar.id).select().single();
+              if (error) {
+                if (error.code === '23505') throw new Error('Este cliente ya tiene otra finca con ese nombre.');
+                throw error;
+              }
+              setCat(prev => ({ ...prev, fincas: ordenarPorNombre(prev.fincas.map(f => (f.id === data.id ? data : f))) }));
+              nuevo.aplicar(data);
+              setNuevo(null);
+              showToast('✓ Finca actualizada');
+              return;
+            }
             const creado = await crearCatalogo(nuevo.tipo, vals, nuevo.extra);
             nuevo.aplicar(creado);
             setNuevo(null);
