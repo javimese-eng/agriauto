@@ -24,12 +24,12 @@ const CONF_NUEVO = {
 
 const SELECT_TRATAMIENTO = `
   id, fecha_aplicacion, creado_en, conclusiones, resultado, origen, creado_por,
-  cliente_id, tecnico_id, cultivo_id, variedad_id, plaga_id, objetivo_id,
+  cliente_id, tecnico_id, cultivo_id, variedad_id, objetivo_id,
   cliente:clientes(codigo, nombre),
   tecnico:tecnicos(nombre),
   cultivo:cultivos(nombre),
   variedad:variedades(nombre),
-  plaga:plagas(nombre),
+  plagas_rel:tratamiento_plagas(id, plaga_id, plaga:plagas(nombre)),
   objetivo:objetivos(nombre),
   productos:tratamiento_productos(id, producto, dosis, unidad, orden)
 `;
@@ -241,7 +241,12 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
   const [tecnico, setTecnico] = useState(() => buscar(cat.tecnicos, inicial?.tecnico_id));
   const [cultivo, setCultivo] = useState(() => buscar(cat.cultivos, inicial?.cultivo_id));
   const [variedad, setVariedad] = useState(() => buscar(cat.variedades, inicial?.variedad_id));
-  const [plaga, setPlaga] = useState(() => buscar(cat.plagas, inicial?.plaga_id));
+  const [plagasSel, setPlagasSel] = useState(() => {
+    const ps = (inicial?.plagas_rel || []).map(r => buscar(cat.plagas, r.plaga_id)).filter(Boolean);
+    return ps.length ? ps : [null];
+  });
+  const plagasElegidas = plagasSel.filter(Boolean);
+  const setPlagaEn = (i, v) => setPlagasSel(ps => ps.map((x, j) => (j === i ? v : x)));
   const [objetivo, setObjetivo] = useState(() => buscar(cat.objetivos, inicial?.objetivo_id));
   const [productos, setProductos] = useState(() => {
     if (!inicial) return filasVacias();
@@ -263,7 +268,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
     if (!fecha) return 'Indica la fecha de aplicación.';
     if (!tecnico) return 'Selecciona el técnico.';
     if (!cultivo) return 'Selecciona el cultivo.';
-    if (!plaga && !objetivo) return 'Indica la plaga/enfermedad o el objetivo del tratamiento (al menos uno).';
+    if (plagasElegidas.length === 0 && !objetivo) return 'Indica la plaga/enfermedad o el objetivo del tratamiento (al menos uno).';
     const rellenas = productos.filter(p => p.producto.trim() || String(p.dosis).trim());
     if (rellenas.length === 0) return 'Añade al menos un producto con su dosis.';
     for (const p of rellenas) {
@@ -274,7 +279,7 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
   }
 
   function reiniciar() {
-    setCliente(null); setFecha(hoy()); setCultivo(null); setVariedad(null); setPlaga(null); setObjetivo(null);
+    setCliente(null); setFecha(hoy()); setCultivo(null); setVariedad(null); setPlagasSel([null]); setObjetivo(null);
     setProductos(filasVacias()); setConclusiones(''); setResultado('pendiente'); setError('');
   }
 
@@ -289,12 +294,13 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       tecnico_id: tecnico.id,
       cultivo_id: cultivo.id,
       variedad_id: variedad ? variedad.id : null,
-      plaga_id: plaga ? plaga.id : null,
       objetivo_id: objetivo ? objetivo.id : null,
       fecha_aplicacion: fecha,
       conclusiones: conclusiones.trim() || null,
       resultado,
     };
+    const idsPlagas = [...new Set(plagasElegidas.map(x => x.id))];
+    const filasPlagas = id => idsPlagas.map(pid => ({ tratamiento_id: id, plaga_id: pid }));
     const filasDb = id => filas.map((p, i) => ({ tratamiento_id: id, orden: i, producto: p.producto.trim(), dosis: numero(p.dosis), unidad: p.unidad }));
 
     if (editando) {
@@ -303,6 +309,17 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       // primero se insertan los nuevos productos y solo después se borran los antiguos
       const { error: u2 } = await sb.from('tratamiento_productos').insert(filasDb(inicial.id));
       if (u2) { setError('No se pudieron guardar los productos: ' + u2.message); setGuardando(false); return; }
+      const actuales = inicial.plagas_rel || [];
+      const quitar = actuales.filter(r => !idsPlagas.includes(r.plaga_id)).map(r => r.id);
+      const anadir = idsPlagas.filter(pid => !actuales.some(r => r.plaga_id === pid));
+      if (anadir.length) {
+        const { error: pa } = await sb.from('tratamiento_plagas').insert(anadir.map(pid => ({ tratamiento_id: inicial.id, plaga_id: pid })));
+        if (pa) { setError('No se pudieron guardar las plagas: ' + pa.message); setGuardando(false); return; }
+      }
+      if (quitar.length) {
+        const { error: pq } = await sb.from('tratamiento_plagas').delete().in('id', quitar);
+        if (pq) { setError('No se pudieron actualizar las plagas: ' + pq.message); setGuardando(false); return; }
+      }
       const viejos = (inicial.productos || []).map(p => p.id);
       if (viejos.length) {
         const { error: u3 } = await sb.from('tratamiento_productos').delete().in('id', viejos);
@@ -325,6 +342,16 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       setError('No se pudieron guardar los productos: ' + e2.message);
       setGuardando(false);
       return;
+    }
+
+    if (idsPlagas.length) {
+      const { error: e3 } = await sb.from('tratamiento_plagas').insert(filasPlagas(t.id));
+      if (e3) {
+        await sb.from('tratamientos').delete().eq('id', t.id);
+        setError('No se pudieron guardar las plagas: ' + e3.message);
+        setGuardando(false);
+        return;
+      }
     }
 
     setGuardando(false);
@@ -386,9 +413,26 @@ function NuevoTratamiento({ sb, perfil, cat, abrirNuevo, onGuardado, inicial, on
       <div style={{ background: '#fff', border: '0.5px solid #e4e4e0', borderRadius: 12, padding: '14px 14px 2px', marginBottom: 14 }}>
         <div style={{ fontSize: 11, color: '#999', marginBottom: 10 }}>Rellena la plaga/enfermedad, el objetivo, o ambos (al menos uno).</div>
         <Campo label="Plaga / Enfermedad">
-          <CatalogSelect items={cat.plagas} value={plaga} onChange={setPlaga}
-            onNuevo={texto => abrirNuevo('plaga', texto, setPlaga)}
-            placeholder="Seleccionar plaga o enfermedad…" getLabel={p => p.nombre} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {plagasSel.map((pl, i) => (
+              <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <CatalogSelect items={cat.plagas.filter(x => !plagasSel.some((y, j) => y && y.id === x.id && j !== i))}
+                    value={pl} onChange={v => setPlagaEn(i, v)}
+                    onNuevo={texto => abrirNuevo('plaga', texto, v => setPlagaEn(i, v))}
+                    placeholder={i === 0 ? 'Seleccionar plaga o enfermedad…' : 'Otra plaga o enfermedad…'} getLabel={x => x.nombre} />
+                </div>
+                {plagasSel.length > 1 && (
+                  <button type="button" onClick={() => setPlagasSel(ps => ps.filter((_, j) => j !== i))}
+                    style={{ background: '#fdecea', border: 'none', borderRadius: 8, width: 36, height: 42, cursor: 'pointer', color: '#c0392b', fontSize: 14, flexShrink: 0 }}>✕</button>
+                )}
+              </div>
+            ))}
+          </div>
+          <button type="button" onClick={() => setPlagasSel(ps => [...ps, null])}
+            style={{ marginTop: 8, background: '#e8f5e9', border: '0.5px solid #b5d9b6', color: '#2e7d32', borderRadius: 9, padding: '7px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+            + Añadir otra plaga o enfermedad
+          </button>
         </Campo>
         <Campo label="Objetivo del tratamiento">
           <CatalogSelect items={cat.objetivos} value={objetivo} onChange={setObjetivo}
@@ -490,7 +534,9 @@ function TarjetaTratamiento({ sb, t, perfil, cat, abrirNuevo, onEditado, onActua
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
         <span style={{ fontSize: 11, fontWeight: 600, background: '#e8f5e9', color: '#2e7d32', padding: '3px 9px', borderRadius: 20 }}>🌱 {t.cultivo?.nombre}{t.variedad ? ` · ${t.variedad.nombre}` : ''}</span>
-        {t.plaga && <span style={{ fontSize: 11, fontWeight: 600, background: '#fdecea', color: '#c0392b', padding: '3px 9px', borderRadius: 20 }}>🐛 {t.plaga.nombre}</span>}
+        {(t.plagas_rel || []).map(r => (
+          <span key={r.id} style={{ fontSize: 11, fontWeight: 600, background: '#fdecea', color: '#c0392b', padding: '3px 9px', borderRadius: 20 }}>🐛 {r.plaga?.nombre}</span>
+        ))}
         {t.objetivo && <span style={{ fontSize: 11, fontWeight: 600, background: '#eef3fb', color: '#2c5aa0', padding: '3px 9px', borderRadius: 20 }}>🎯 {t.objetivo.nombre}</span>}
         <span style={{ fontSize: 11, fontWeight: 600, background: r.bg, color: r.color, padding: '3px 9px', borderRadius: 20 }}>{r.label}</span>
       </div>
@@ -560,14 +606,14 @@ function Consultar({ sb, perfil, cat, abrirNuevo, onToast }) {
   useEffect(() => {
     const mi = ++reqId.current;
     setCargando(true); setError('');
-    let q = sb.from('tratamientos').select(SELECT_TRATAMIENTO)
+    let q = sb.from('tratamientos').select(fPlaga ? SELECT_TRATAMIENTO + ', filtro_plaga:tratamiento_plagas!inner(plaga_id)' : SELECT_TRATAMIENTO)
       .order('fecha_aplicacion', { ascending: false })
       .order('creado_en', { ascending: false })
       .limit(100);
     if (fCliente) q = q.eq('cliente_id', fCliente.id);
     if (fCultivo) q = q.eq('cultivo_id', fCultivo.id);
     if (fVariedad) q = q.eq('variedad_id', fVariedad.id);
-    if (fPlaga) q = q.eq('plaga_id', fPlaga.id);
+    if (fPlaga) q = q.eq('filtro_plaga.plaga_id', fPlaga.id);
     if (desde) q = q.gte('fecha_aplicacion', desde);
     if (hasta) q = q.lte('fecha_aplicacion', hasta);
     q.then(({ data, error }) => {
