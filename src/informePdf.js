@@ -48,20 +48,24 @@ export function referencia(inf) {
   return 'T-' + String(inf.id || '').replace(/-/g, '').slice(0, 8).toUpperCase();
 }
 
+// Busca el logo en la carpeta public (acepta los nombres habituales)
+const RUTAS_LOGO = ['/logo-agriauto.jpg', '/agriauto_logotipo.jpg', '/logo-agriauto.png'];
 async function cargarLogo() {
-  try {
-    const resp = await fetch('/logo-agriauto.jpg');
-    if (!resp.ok) return null;
-    const blob = await resp.blob();
-    return await new Promise((ok, ko) => {
-      const r = new FileReader();
-      r.onload = () => ok(r.result);
-      r.onerror = ko;
-      r.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
+  for (const ruta of RUTAS_LOGO) {
+    try {
+      const resp = await fetch(ruta, { cache: 'no-cache' });
+      if (!resp.ok) continue;
+      const blob = await resp.blob();
+      if (!blob.type.startsWith('image/')) continue; // p. ej. la web devolviendo una página en vez de la imagen
+      return await new Promise((ok, ko) => {
+        const r = new FileReader();
+        r.onload = () => ok(r.result);
+        r.onerror = ko;
+        r.readAsDataURL(blob);
+      });
+    } catch { /* prueba la siguiente */ }
   }
+  return null;
 }
 
 export async function construirPdf(inf, logo) {
@@ -82,7 +86,7 @@ export async function construirPdf(inf, logo) {
       try {
         const pr = doc.getImageProperties(logo);
         const alto = 16;
-        doc.addImage(logo, 'JPEG', M, 9.5, alto * (pr.width / pr.height), alto);
+        doc.addImage(logo, /^data:image\/png/.test(logo) ? 'PNG' : 'JPEG', M, 9.5, alto * (pr.width / pr.height), alto);
         conLogo = true;
       } catch { /* sin logo */ }
     }
