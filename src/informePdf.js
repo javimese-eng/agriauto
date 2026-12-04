@@ -283,8 +283,8 @@ export async function construirPdf(inf, logo) {
   }
 
   // ── Firmas ──
-  let fy = y + 10;
-  if (fy > 273) { nuevaPagina(); fy = 60; }
+  let fy = Math.min(y + 8, 262);
+  if (fy > 267) { nuevaPagina(); fy = 60; }
   trazo(C.gris); doc.setLineWidth(0.3);
   doc.line(M, fy, M + 74, fy);
   doc.line(M + CW - 74, fy, M + CW, fy);
@@ -293,6 +293,10 @@ export async function construirPdf(inf, logo) {
   doc.text('RECIBÍ · CONFORME DEL CLIENTE', M + CW - 74, fy + 4.5);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9); color(C.tinta);
   doc.text(inf.tecnico || '', M, fy + 9.2);
+  if (inf.tecnico_ropo) {
+    doc.setFontSize(8); color(C.gris);
+    doc.text(`Nº ROPO asesor: ${inf.tecnico_ropo}`, M, fy + 13.2);
+  }
 
   // ── Pie en todas las páginas ──
   const n = doc.getNumberOfPages();
